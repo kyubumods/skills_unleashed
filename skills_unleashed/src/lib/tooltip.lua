@@ -13,8 +13,9 @@
 -- One entry per specialization that has an ability: tooltip.register{ class =, specialization =, name =, values = fn(rank) }.
 -- The name is the dictionary suffix ("AbilityUppercut" reads description:AbilityUppercut); values(rank) returns a table
 -- placeholder name (no @) to text. Use names of the game's own placeholders (the dictionary text writes the same ones): the
--- engine left a name of the mod's own blank although the map held it, and the map is made again for
--- every tooltip, so overwriting a vanilla name for this skill touches nothing else. Nothing here runs without the game: init() reports what could not be resolved.
+-- engine leaves a name of the mod's own blank even when the map holds it, and the map is made again for every tooltip, so
+-- overwriting a vanilla name for this skill touches nothing else. Nothing here runs without the game: init() reports what
+-- could not be resolved.
 local ffi = require("ffi")
 
 local M = {}

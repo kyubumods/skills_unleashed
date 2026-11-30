@@ -1,5 +1,5 @@
 # Scout: Trap Deployment, the trap snapping open. The trap's own clip, not the player's: its parts are read as
-# models-src/scout-trap.rig.toml reads them:
+# follows:
 #   body     the whole trap: pos in voxels from where it lies (z up), rot its tilt
 #   hand_l   the front jaw, hand_r the back jaw: rot.x is how far it is open, 0 (shut, upright) to 90 (flat on the ground)
 # It starts when the thrown trap has lost its speed (the throw and the bounces are the script's, not a clip). 600 ms; the

@@ -1,7 +1,7 @@
 // Mage, Fire Mage: Fire Circle. The pure logic of logic/fire_mage.lua is decided
 // here: the phases of one activation (the held charge, the release, the cast, the end), the restart of the mode time, the radius the
 // charge gives, the aimed spot and the ground under it, the circle's ticks of damage and who stands in it, and the fields handed to
-// EMTweaks. What stays unproved until the ability is played: the key byte, the mode time's restart in the loader, the look, the
+// EMTweaks. Not covered here: the key byte, the mode time's restart in the loader, the look, the
 // sounds, and multiplayer.
 #include "doctest.h"
 
@@ -58,7 +58,6 @@ TEST_CASE("fire mage: the tuning block is complete and holds its numbers") {
 }
 
 TEST_CASE("fire mage: the server's check of a cast takes an honest one and refuses each kind of lie") {
-    // covers: the charge for the time held and the mp, the range, the cone
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
@@ -90,7 +89,6 @@ TEST_CASE("fire mage: the server's check of a cast takes an honest one and refus
 }
 
 TEST_CASE("fire mage: the radius is the base at no charge and doubles at a full bar") {
-    // covers: "at 100 mana the width doubles"
     Vm vm;
     vm.run(kScene);
     CHECK(vm.num("logic.radius(T, 0)") == 5.0);
@@ -103,7 +101,6 @@ TEST_CASE("fire mage: the radius is the base at no charge and doubles at a full 
 }
 
 TEST_CASE("fire mage: the charge grows at the game's rate, stops at the mp, and the release follows the key") {
-    // covers: a held key 4 that charges mana and is read on release (probe fire-mage-charge)
     Vm vm;
     vm.run(kScene);
     vm.run("assert(logic.on_start(state, 3)); steps(10)");               // 200 ms
@@ -130,7 +127,6 @@ TEST_CASE("fire mage: a hold past the longest is released for the player") {
 }
 
 TEST_CASE("fire mage: a release under the least charge casts nothing and costs no cooldown") {
-    // covers: "the least charge is open" (a guess in the block)
     Vm vm;
     vm.run(kScene);
     vm.run("logic.on_start(state, 1); steps(1, UP)");                    // a tap: 0.015 of a bar
@@ -176,7 +172,6 @@ TEST_CASE("fire mage: a cast whose marker was not told is made by the time") {
 }
 
 TEST_CASE("fire mage: the restart of the mode time is let pass, and a missed one is given up") {
-    // covers: tuning.lua "The mode time and the release": the loader reads the write as an `interrupted` end and a start
     Vm vm;
     vm.run(kScene);
     vm.run("logic.on_start(state, 2); steps(40); steps(1, UP); logic.request_restart(state)");
@@ -268,7 +263,6 @@ TEST_CASE("fire mage: the ground is found under the spot, out of a ceiling, and 
 }
 
 TEST_CASE("fire mage: the circle is active when the star is up, ticks every 0.2 s for 20 s and ends") {
-    // covers: 0.3 x the damage stat every 0.2 s, the circle lasts 20 s
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
@@ -296,7 +290,6 @@ TEST_CASE("fire mage: the circle is active when the star is up, ticks every 0.2 
 }
 
 TEST_CASE("fire mage: fire rises off the circle from the landing to its end, more of it for a wider circle") {
-    // covers: fire particles emitting from the circle when it spawns, floating from it
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
@@ -326,7 +319,6 @@ TEST_CASE("fire mage: fire rises off the circle from the landing to its end, mor
 }
 
 TEST_CASE("fire mage: the circle lights its place from the landing, swelling in and dimming out, and is dark outside") {
-    // covers: the circle emits light at its location
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
@@ -347,7 +339,6 @@ TEST_CASE("fire mage: the circle lights its place from the landing, swelling in 
 }
 
 TEST_CASE("fire mage: the player's light is at the hands, full while the glow is whole, dimming after, and gone with it") {
-    // covers: the player should emit light when casting
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
@@ -365,7 +356,6 @@ TEST_CASE("fire mage: the player's light is at the hands, full while the glow is
 }
 
 TEST_CASE("fire mage: slow faint pulses run from the middle to the rim, one each 1.5 s while the circle stands") {
-    // covers: slow moving low opacity pulses from the center to the ends of the fire circle
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(

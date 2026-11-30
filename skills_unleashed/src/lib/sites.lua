@@ -1,47 +1,43 @@
--- skills_unleashed.lib.sites: mid-function hooks into the game's hit and draw code, for abilities that mark creatures. Each is a
--- mapped site (mapping/atlas/combat.md, creatures.md; probes taunt-target and taunt-visual) that a mod reaches through a callback:
+-- skills_unleashed.lib.sites: the game's hits, creature visuals and a few mid hooks, for abilities that mark creatures.
 --
---   sites.on_hit(fn)    cube::World::hitListSite, step_output_push_hit and cube::World::hitDamageSite: fn(attacker_id, victim_id,
---                       damage, hit_addr) -> a damage, or nil to leave it (hit_addr: the cube::Hit, for its other fields).
---                       The first two are where the damage number is read from (the
---                       normal path of hitCreature copies its Hit at the list site; its special paths push it), the damage
---                       site is what the hit subtracts (the hp fell by exactly the factor in the replay); a hit is cut once,
---                       at the first of them it reaches.
---   sites.on_tint(fn)   creature_draw_site: fn(creature) -> { r, g, b } or nil. The factors multiply the colour of the creature's
---                       draw (the game's own arguments: a vec4 at the pointer [ESP+0x14]); a green creature goes dark more than red.
---   sites.on_mark(want, slot_of)   stun_mark_gate_site and stun_mark_model_site: `want(creature)` true draws the stun's mark on
---                       that creature, with the model of table slot `slot_of()` (a model of the mod's own, from kyubu.model.add)
---                       in place of the stars. A creature that is stunned really has its mark swapped too.
+--   sites.on_hit(fn)    fn(attacker_id, victim_id, damage, writable) -> a damage, or nil to leave it. From the loader's events
+--                       combat.hit (writable: the damage number and the hp follow) and combat.hit_applied (observe only: how a
+--                       joined player's hit is seen on Server.exe), and from step_output_push_hit (writable), the push of the
+--                       special paths (hit types 3 and 5, blocked and shielded hits), which raise no combat.hit. One hit can reach
+--                       a callback twice, writable first.
+--   sites.on_tint(fn)   fn(creature) -> { r, g, b } or nil. The factors multiply the colour of the creature's draw
+--                       (creature_set_tint); a green creature goes dark more than red.
+--   sites.on_mark(want, slot_of, max_scale)   `want(creature)` true draws the stun's mark on that creature with the model of table
+--                       slot `slot_of()` (a model of the mod's own, from kyubu.model.add) in place of the stars
+--                       (creature_marker_set); `max_scale` caps its size, in the game's own unit (hit box width x 0.1).
+--                       Tint and mark are asked for each creature once a World step.
 --   sites.on_walk(fn)   cube::GameController::walkLockSite, walkLockEndSite and cube::World::lockOnWalkPenaltySite: fn(player)
 --                       -> true keeps the player's full walk speed. While an ability runs (its mode time below its duration +
 --                       200 ms) the game clears the player's "full speed" bit (data.flags 0x40), which halves the walk's cap,
 --                       and sets lock-on, which cuts the cap again (to 0.5 at worst) when the walk points away from the facing
---                       (probe ability-walk-speed). A true keeps the bit the input gave and the cap whole; lock-on stays.
+--                       A true keeps the bit the input gave and the cap whole; lock-on stays.
 --   sites.on_scan(fn)   cube::CombatBehavior::targetScanSite: fn(creature) -> true keeps that creature out of the first-target
---                       scan of every monster with no target (the Ninja's true stealth; probe ninja-scan-skip).
+--                       scan of every monster with no target (the Ninja's true stealth).
 --
 -- A callback that fails is caught and logged once; the game's own code goes on. Nothing is installed until a callback is given, so
 -- a mod that does not mark creatures costs nothing. Several abilities may give callbacks: they run in the order given.
--- Server.exe: on_hit and on_scan only (its twins of hitListSite, hitDamageSite and targetScanSite; its hitDamageSite applies the
--- hits the clients send too, so a player's hit on a monster is seen there).
--- Joined clients: the hit site is reached there only for hits on the player's own copy (mapping/atlas/combat.md), so a cut of the
--- damage a monster does to the local player works, and a cut of the player's damage to monsters does not.
+-- Server.exe: on_hit and on_scan only (its twin of targetScanSite).
+-- Joined clients: combat.hit runs where the hit is computed, so the local player's hits are seen there and a monster's hits on
+-- the player are not (the server computes and cuts those).
 local ffi = require("ffi")
 local bit = require("bit")
+local combat = require("skills_unleashed.lib.combat")
 
 local M = {}
 
-local C_STUN, C_FLAGS = 0x12C, 0x124                           -- cube::CreatureData.stun_time and flags
+local C_FLAGS = 0x124                                          -- cube::CreatureData.flags
 local F_FULL_SPEED = 0x40
 local GC_PLAYER = 0x8006D0                                    -- cube::GameController: the player
 local EBP_CREATURE = 0x2B14                                   -- cube::World::update: the creature, at [EBP-0x2B14]
 local H_ATTACKER, H_VICTIM, H_DAMAGE = 0x00, 0x08, 0x10        -- cube::Hit
-local STACK_COLOUR = 0x14                                      -- [ESP+0x14]: the pointer to draw_creature's colour vec4
-local STACK_MODELS = 0x10C                                     -- [ESP+0x10C] at the mark's model site: the ModelLoader*
-local STUN_FLOOR = -3000                                       -- the mark is drawn while the stun time is above this
+local TINT_MAX = 8                                            -- creature_set_tint's limit
 
 local function u32(a) return ffi.cast("uint32_t*", a)[0] end
-local function i32(a) return ffi.cast("int32_t*", a)[0] end
 local function i64(a) return tonumber(ffi.cast("int64_t*", a)[0]) end
 
 local warned = {}
@@ -64,71 +60,45 @@ local function install(name, fn)
   return true
 end
 
--- ---- the hit: the list push and the damage site ----------------------------------------------------------------------------
--- hitCreature builds a cube::Hit on its stack, copies it into the step output's hit list (the damage numbers the game shows are
--- read from that copy) and then calls applyHit with the same Hit, which subtracts the damage at hitDamageSite. A cut made only at
--- the damage site changes the hp and leaves the number showing the old damage (30 shown, 4 taken).
--- The copy is made in two ways: the normal path (a monster's or a player's melee, a projectile) inserts inline, at
--- cube::World::hitListSite, with the Hit at ESP+0xC4; the special paths (hit types 3 and 5) call step_output_push_hit. The
--- hook on the push alone never runs for a monster's hit.
--- So the callbacks run at whichever of the two the hit reaches, where the copy and the Hit applyHit gets are still one object,
--- and the damage site skips a Hit already handled. A hit that reaches neither (a hit received from a server) is handled at
--- the damage site. Without the list site the number of a normal hit is not cut: the hp is right and the number is not.
+-- ---- hits ------------------------------------------------------------------------------------------------------------------
 
 local hit_listeners = {}
-local hit_installed = false
+local events_on = false
 local push_installed = false
-local list_installed = false
-local LIST_HIT = 0xC4                           -- hitListSite: the Hit is at ESP+0xC4
-local handled = nil                             -- { addr =, attacker =, victim =, damage = } of the last Hit the push passed on
 
--- Runs the callbacks on the Hit at `hit` (an address): the damage is replaced by what they return. Returns attacker, victim and
--- the damage after.
-local function run_hit_listeners(hit)
-  local attacker, victim = i64(hit + H_ATTACKER), i64(hit + H_VICTIM)
-  local damage = ffi.cast("float*", hit + H_DAMAGE)
-  local was = damage[0]
-  local now = was
+-- Runs the callbacks on one hit and returns the damage after them. `writable` false: what they return is dropped.
+local function run_hit_listeners(attacker, victim, damage, writable)
+  local now = damage
   for _, fn in ipairs(hit_listeners) do
-    local ok, out = pcall(fn, attacker, victim, now, hit)
-    if ok and type(out) == "number" then now = out
+    local ok, out = pcall(fn, attacker, victim, now, writable)
+    if ok and writable and type(out) == "number" then now = out
     elseif not ok then warn_once("hit:" .. tostring(out), "a hit callback failed: " .. tostring(out)) end
   end
-  if now ~= was then damage[0] = now end
-  return attacker, victim, damage[0]
+  return now
 end
 
-local function on_hit_site(ctx)
-  local hit = ctx.ebx
-  if hit == 0 then return end
-  local h = handled
-  if h and h.addr == hit then
-    handled = nil
-    if h.attacker == i64(hit + H_ATTACKER) and h.victim == i64(hit + H_VICTIM) and h.damage == ffi.cast("float*", hit + H_DAMAGE)[0] then
-      return                                    -- the push cut it already: the number and the hp agree
-    end
-  end
-  run_hit_listeners(hit)
+local function on_combat_hit(ev)
+  local was = ev.damage
+  local now = run_hit_listeners(ev.attacker_id, ev.target_id, was, true)
+  if now ~= was then ev.damage = now end
 end
-M._on_hit_site = on_hit_site                    -- for the unit test
 
--- The mid hook of cube::World::hitListSite: the normal path's Hit is on the stack at ESP+0xC4.
-local function on_list_site(ctx)
-  local addr = ctx.esp + LIST_HIT
-  local ok, attacker, victim, damage = pcall(run_hit_listeners, addr)
-  if ok then handled = { addr = addr, attacker = attacker, victim = victim, damage = damage }
-  else warn_once("list:" .. tostring(attacker), "the hit list site failed: " .. tostring(attacker)) end
+local function on_combat_applied(ev)
+  run_hit_listeners(ev.attacker_id, ev.target_id, ev.damage, false)
 end
-M._on_list_site = on_list_site                  -- for the unit test
 
--- The hook of step_output_push_hit(this, const cube::Hit*), thiscall.
+-- The hook of step_output_push_hit(this, const cube::Hit*), thiscall: the damage is cut in the Hit before the game copies it.
 local function on_push(next, this, hit)
   if hit ~= nil then
     local addr = tonumber(ffi.cast("uint32_t", hit))
     if addr ~= 0 then
-      local ok, attacker, victim, damage = pcall(run_hit_listeners, addr)
-      if ok then handled = { addr = addr, attacker = attacker, victim = victim, damage = damage }
-      else warn_once("push:" .. tostring(attacker), "the hit push failed: " .. tostring(attacker)) end
+      local ok, e = pcall(function()
+        local damage = ffi.cast("float*", addr + H_DAMAGE)
+        local was = damage[0]
+        local now = run_hit_listeners(i64(addr + H_ATTACKER), i64(addr + H_VICTIM), was, true)
+        if now ~= was then damage[0] = now end
+      end)
+      if not ok then warn_once("push:" .. tostring(e), "the hit push failed: " .. tostring(e)) end
     end
   end
   return next(this, hit)
@@ -137,103 +107,109 @@ M._on_push = on_push                            -- for the unit test
 
 function M.on_hit(fn)
   hit_listeners[#hit_listeners + 1] = fn
-  if not hit_installed then hit_installed = install("cube::World::hitDamageSite", on_hit_site) end
-  if not list_installed then list_installed = install("cube::World::hitListSite", on_list_site) end
+  if not events_on then
+    -- "both": single-player raises these on the server side, and the client script listens there too
+    events_on = kyubu.on("combat.hit", on_combat_hit, 0, "both") ~= nil
+    if events_on then kyubu.on("combat.hit_applied", on_combat_applied, 0, "both")
+    else warn_once("events", "combat.hit is not available: hits are not seen") end
+  end
   if not push_installed and kyubu.symbol("step_output_push_hit") then
     local id, err = kyubu.hook("step_output_push_hit", "void(__thiscall*)(void*, void*)", on_push)
     if id then push_installed = true
-    else warn_once("push-install", "step_output_push_hit: the hook failed (" .. tostring(err) .. "): damage numbers show the uncut damage") end
+    else warn_once("push-install", "step_output_push_hit: the hook failed (" .. tostring(err) .. "): blocked hits are not cut") end
   elseif not push_installed and not (kyubu.host and kyubu.host().host == "server") then   -- Server.exe shows no number
-    warn_once("push-symbol", "step_output_push_hit has no symbol: the damage numbers show the uncut damage")
+    warn_once("push-symbol", "step_output_push_hit has no symbol: blocked hits are not cut")
   end
-  return hit_installed
+  return events_on
 end
 
--- ---- the draw site -----------------------------------------------------------------------------------------------------
+-- ---- tint and mark ---------------------------------------------------------------------------------------------------------
 
 local tint_listeners = {}
-local tint_installed = false
+local mark_wants = {}                           -- { want = fn, slot_of = fn, max_scale = n } in the order given
+local looks = {}                                -- id -> { at (address), tint = "r g b", mark = slot, seen }
+local looks_world = nil
+local looks_on = false
+local round = 0
 
-local function on_tint_site(ctx)
-  local creature = ctx.esi
-  if creature == 0 then return end
-  local colour = nil
+local function tint_of(c)
+  local r, g, b = 1, 1, 1
+  local any = false
   for _, fn in ipairs(tint_listeners) do
-    local ok, f = pcall(fn, creature)
-    if ok and type(f) == "table" then
-      colour = colour or ffi.cast("float*", u32(ctx.esp + STACK_COLOUR))
-      colour[0], colour[1], colour[2] = colour[0] * f[1], colour[1] * f[2], colour[2] * f[3]
-    elseif not ok then
-      warn_once("tint:" .. tostring(f), "a tint callback failed: " .. tostring(f))
-    end
+    local ok, f = pcall(fn, c)
+    if ok and type(f) == "table" then r, g, b, any = r * f[1], g * f[2], b * f[3], true
+    elseif not ok then warn_once("tint:" .. tostring(f), "a tint callback failed: " .. tostring(f)) end
   end
-end
-M._on_tint_site = on_tint_site                  -- for the unit test
-
-function M.on_tint(fn)
-  tint_listeners[#tint_listeners + 1] = fn
-  if not tint_installed then tint_installed = install("creature_draw_site", on_tint_site) end
-  return tint_installed
+  if not any then return nil end
+  return { math.min(r, TINT_MAX), math.min(g, TINT_MAX), math.min(b, TINT_MAX) }
 end
 
--- ---- the stun's mark ---------------------------------------------------------------------------------------------------
-
-local mark_wants = {}                           -- { want = fn, slot_of = fn } in the order given
-local mark_installed = false
-local get_model = nil                           -- ModelLoader::get(this, slot) -> Model*, thiscall
-local faked, saved_stun = 0, 0                  -- the creature whose stun time is 1 for this draw, and what it held
-
-local function wanted(creature)
+local function mark_of(c)
   for _, w in ipairs(mark_wants) do
-    local ok, yes = pcall(w.want, creature)
-    if ok and yes then return w end
+    local ok, yes = pcall(w.want, c)
+    if ok and yes then
+      local sok, slot = pcall(w.slot_of)
+      if sok and type(slot) == "number" then return slot, w.max_scale or 0 end
+      return nil
+    end
   end
   return nil
 end
 
-local function on_gate_site(ctx)
-  local c = ctx.esi
-  if c == 0 or i32(c + C_STUN) > STUN_FLOOR then return end     -- the game draws its own mark here: the model site swaps it
-  if not wanted(c) then return end
-  faked, saved_stun = c, i32(c + C_STUN)
-  ffi.cast("int32_t*", c + C_STUN)[0] = 1
+-- Makes one visual call on creature `id`. Returns true when it was taken.
+local function visual(call, id, ...)
+  local g = kyubu.game
+  local h = g.creature_find(id)
+  if not h then return false end
+  local ok, err = g[call](h, ...)
+  if not ok then warn_once(call .. ":" .. tostring(err), call .. " was refused: " .. tostring(err)) end
+  return ok and true or false
 end
-M._on_gate_site = on_gate_site                  -- for the unit test
 
-local function on_model_site(ctx)
-  local c = ctx.esi
-  if faked ~= 0 then
-    ffi.cast("int32_t*", faked + C_STUN)[0] = saved_stun
-    faked = 0
+-- One World step: each creature's tint and mark are worked out and given to the loader when they changed.
+local function refresh(step)
+  if step.world ~= looks_world then looks, looks_world = {}, step.world end   -- the loader drops them with the World
+  round = round + 1
+  combat.each_creature(step.world, function(c)
+    local tint = tint_of(c)
+    local slot, max_scale = mark_of(c)
+    local id = combat.id(c)
+    local l = looks[id]
+    if l and l.at ~= c then l = nil end           -- another creature under the same id: the loader dropped the old one's
+    if not l then
+      if not tint and not slot then looks[id] = nil return end
+      l = { at = c }
+      looks[id] = l
+    end
+    l.seen = round
+    local key = tint and table.concat(tint, " ") or nil
+    if key ~= l.tint and visual("creature_set_tint", id, tint) then l.tint = key end
+    if slot ~= l.mark and visual("creature_marker_set", id, slot, max_scale) then l.mark = slot end
+    if not l.tint and not l.mark and not tint and not slot then looks[id] = nil end
+  end)
+  for id, l in pairs(looks) do
+    if l.seen ~= round then looks[id] = nil end   -- gone from this World
   end
-  if c == 0 or not get_model then return end
-  local w = wanted(c)
-  if not w then return end
-  local models = u32(ctx.esp + STACK_MODELS)
-  if models == 0 then return end
-  local ok, slot = pcall(w.slot_of)
-  if not ok or type(slot) ~= "number" then return end
-  local m = get_model(ffi.cast("void*", models), nil, slot)
-  if m ~= nil then ctx.eax = tonumber(ffi.cast("uint32_t", m)) end
 end
-M._on_model_site = on_model_site                -- for the unit test
+M._refresh = refresh                            -- for the unit test
 
--- `want(creature_addr)` -> true to draw the bolts there; `slot_of()` -> the model's table slot (read at each draw: the slot
--- is known only after the game is ready).
-function M.on_mark(want, slot_of)
-  mark_wants[#mark_wants + 1] = { want = want, slot_of = slot_of }
-  if mark_installed then return true end
-  local a = kyubu.symbol("ModelLoader::get")
-  if not a then
-    warn_once("get", "ModelLoader::get has no symbol: no mark")
-    return false
+local function start_looks()
+  if kyubu.side == "server" then return false end   -- Server.exe draws nothing
+  if not looks_on then
+    looks_on = true
+    combat.every(refresh)
   end
-  get_model = ffi.cast("void*(__fastcall*)(void*, void*, int32_t)", a)
-  -- the model site first: the gate fakes a stun that only the model site puts back, so the gate goes in only when that is there
-  local model = install("stun_mark_model_site", on_model_site)
-  local gate = model and install("stun_mark_gate_site", on_gate_site)
-  mark_installed = gate and true or false
-  return mark_installed
+  return true
+end
+
+function M.on_tint(fn)
+  tint_listeners[#tint_listeners + 1] = fn
+  return start_looks()
+end
+
+function M.on_mark(want, slot_of, max_scale)
+  mark_wants[#mark_wants + 1] = { want = want, slot_of = slot_of, max_scale = max_scale }
+  return start_looks()
 end
 
 -- ---- the walk while an ability runs ----------------------------------------------------------------------------------------
@@ -297,7 +273,7 @@ end
 -- ---- the AI's first-target scan ------------------------------------------------------------------------------------------
 -- A monster with no target scans every creature for the nearest enemy in range (cube::CombatBehavior::update). At
 -- cube::CombatBehavior::targetScanSite EBX is the candidate and XMM2 its squared distance; a huge XMM2 puts it out of range, so
--- the scan never picks it (probe ninja-scan-skip: every pass with the player skipped, five slimes with no target for 15 s).
+-- the scan never picks it.
 -- It does not make a monster drop a target it has: that is its threat map (combat.set_threat).
 
 local FAR = 1.0e30

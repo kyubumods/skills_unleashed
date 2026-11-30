@@ -1,5 +1,5 @@
 -- skills_unleashed.lib.trap_rig: where each part of the Scout's trap is drawn, from a pose of its clips. Pure: no kyubu, no ffi.
--- The geometry is models-src/scout-trap.rig.toml's (the Animator's preview); keep the two the same:
+-- The geometry:
 --   trap   T(body.pos) T(0, 0, 1) Rz(body.rot.z) Ry(body.rot.y) Rx(body.rot.x) T(0, 0, -1)   (a tilt round the hinge line)
 --   plate  trap * T(0, 0, 1)
 --   front  trap * T(0, 0.5, 1) Rx(90) Rx(-hand_l.rot.x) T(0, 3, 0)            (hand_l: 0 shut, 90 open)

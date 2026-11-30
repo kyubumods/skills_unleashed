@@ -1,7 +1,7 @@
 // lib/tooltip.lua and logic.tooltip_values. The game's string functions are FFI
 // callbacks that keep a Lua table of what was assigned, so the test sees which name the skill-name map gets at index 9, which
 // placeholders are written into the fill's map, and that nothing is written for another skill or another specialization.
-// What stays unproved until the game runs: the real text engine reading the dictionary entries.
+// Not covered here: the real text engine reading the dictionary entries.
 #include "doctest.h"
 
 #include "fake_world.hpp"

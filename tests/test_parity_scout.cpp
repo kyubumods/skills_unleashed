@@ -3,7 +3,7 @@
 // (server/scout.lua: the throw the joined client's `throw` event declares, then the opening and the jaws by tuning times).
 // A third run, the same client joined, gives the event. The trap's phases (and the step each is entered on), the hits (attacker,
 // target, damage, knock) and the snares must be the same on both; the server tells its trap's changes to the clients. Not here: the ghosts, ring, V, particles and sounds
-// (client only), the real ground (neither side has world_block in the test: both use the fall-back), and the replay on Server.exe.
+// (client only), the real ground (neither side has world_block in the test: both use the fall-back), and a game on Server.exe.
 #include "doctest.h"
 
 #include "fake_world.hpp"
@@ -42,8 +42,6 @@ end)
 kyubu.symbols["cube::World::applyHit"] = addr_of(cb_apply)
 cb_stat = ffi.cast("float (__fastcall *)(void*)", function(p) return 10.0 end)
 kyubu.symbols["creature_damage"] = addr_of(cb_stat)
-cb_sound = ffi.cast("void (__fastcall *)(void*, void*, uint32_t, const void*, float, float)", function() end)
-kyubu.symbols["play_sound"] = addr_of(cb_sound)
 sound = require("skills_unleashed.lib.sound")
 sound.play = function() return true end
 fx = require("skills_unleashed.lib.fx")
@@ -58,6 +56,7 @@ fx.burst = function() return true end
 function big(id, x, y, z, height)
   local b = ffi.new("uint8_t[?]", 0x1600); keep[#keep + 1] = b
   local a = addr_of(b)
+  kyubu.game.grown(a, 0x1600)
   ffi.cast("int64_t*", a + O.id)[0] = id
   ffi.cast("int64_t*", a + O.pos)[0] = x * 65536
   ffi.cast("int64_t*", a + O.pos + 8)[0] = y * 65536

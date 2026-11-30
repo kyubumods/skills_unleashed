@@ -16,8 +16,8 @@ end
 -- ---- lights at a place ------------------------------------------------------------------------------------------------------
 -- Point lights through the loader (kyubu.game.light_spawn, light_set, light_remove; docs/game-api.md): the loader pushes them into
 -- the frame's light vector before the render sorts it and hands it to the terrain and the models, so they light the ground too.
--- (See probe light-place for why a mod's own mid hook is not enough.) A light is { x, y, z (blocks), radius, r, g, b };
--- the key is any value. A light that cannot be had (the primitive unavailable, 16 alive) is said once in the log and skipped.
+-- A light is { x, y, z (blocks), radius, r, g, b }; the key is any value. A light that cannot be had (the primitive
+-- unavailable, 16 alive) is said once in the log and skipped.
 local UNITS = 65536
 local ids = {}                                   -- key -> the loader's id
 

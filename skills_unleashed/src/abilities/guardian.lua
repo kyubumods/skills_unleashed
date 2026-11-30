@@ -117,9 +117,10 @@ end
 local function install_sites()
   tint_factors = logic.tint(block)
   immune_factors = logic.immune_tint(block)
-  sites.on_hit(function(attacker, victim, damage)
+  sites.on_hit(function(attacker, victim, damage, writable)
     if joined then return nil end           -- the server decides the cut
     logic.on_hit(state, attacker, victim)
+    if not writable then return nil end
     local cut = logic.scale_damage(block, state, attacker, victim, damage)
     return cut
   end)
@@ -134,7 +135,7 @@ local function install_sites()
   end, function()
     if bolt_slot == nil and kyubu.model and kyubu.model.slot then bolt_slot = kyubu.model.slot(MODEL_ID) end
     return bolt_slot
-  end)
+  end, block.bolts_max_scale)
 end
 
 -- ---- the server's taunts, on a joined client ----------------------------------------------------------------------------------

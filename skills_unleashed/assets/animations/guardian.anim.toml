@@ -103,7 +103,7 @@ keys = [
   { t = 1.00, v = [0, 0, 0], ease = "smooth" },
 ]
 
-# The trunk (a liberty, kept small): a breath in with the wind-up, a short drop into the knees with the shout.
+# The trunk (kept small): a breath in with the wind-up, a short drop into the knees with the shout.
 [[track]]
 part = "body"
 channel = "pos"

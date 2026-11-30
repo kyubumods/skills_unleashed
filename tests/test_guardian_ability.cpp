@@ -1,6 +1,6 @@
 // Warrior, Guardian: Taunt. The ability's callbacks run against the fake World of
-// fake_world.hpp with threat maps; the game's hit, draw and mark sites are called through the hooks the stub records. What stays
-// unproved until the ability is played: the aim read (`ray_hit`, the +0x10 shift and its unit), the real sites with these
+// fake_world.hpp with threat maps; the game's hit, draw and mark sites are called through the hooks the stub records. Not
+// covered here: the aim read (`ray_hit`, the +0x10 shift and its unit), the real sites with these
 // registers in the game, the look, and multiplayer.
 #include "doctest.h"
 
@@ -34,13 +34,12 @@ function f32(a, off) return ffi.cast("float*", a + off)[0] end
 function put(a, off, v) ffi.cast("float*", a + off)[0] = v end
 function aim_at(x, y, z) put(P, O.ray_hit, x); put(P, O.ray_hit + 4, y); put(P, O.ray_hit + 8, z) end
 
--- the game's play_sound, and the global that holds the GameController*
+-- the game's sounds, and the global that holds the GameController*
 sounds = {}
-cb_sound = ffi.cast("void (__fastcall *)(void*, void*, uint32_t, const void*, float, float)", function(this, edx, id, pos, vol, pitch)
-  local p = ffi.cast("const int64_t*", pos)
-  sounds[#sounds + 1] = { id = id, x = tonumber(p[0]) / 65536, y = tonumber(p[1]) / 65536, z = tonumber(p[2]) / 65536 }
-end)
-kyubu.symbols["play_sound"] = addr_of(cb_sound)
+kyubu.game.on_game_sound = function(id, o)
+  local p = o.pos
+  sounds[#sounds + 1] = { id = id, x = p[1] / 65536, y = p[2] / 65536, z = p[3] / 65536 }
+end
 controller_cell = ffi.new("uint32_t[1]", 0xC0DE)
 kyubu.symbols["cube::game_controller"] = addr_of(controller_cell)
 
@@ -124,7 +123,7 @@ TEST_CASE("guardian ability: the definition claims slot 4 of warrior/guardian an
     CHECK(vm.truthy("def.icon_file == 'guardian.png' and def.anim == 'skills_unleashed:guardian'"));
     CHECK(vm.str("kyubu.model.added[1][1]") == "skills_unleashed:taunt_bolts");
     CHECK(vm.str("kyubu.model.added[1][2]") == "skills_unleashed-taunt-bolts.cub");
-    CHECK(vm.truthy("hit_hook and tint_hook and gate_hook and model_hook and kyubu.handlers['sim.world_step'] ~= nil"));
+    CHECK(vm.truthy("kyubu.handlers['combat.hit'] ~= nil and kyubu.handlers['sim.world_step'] ~= nil"));
 }
 
 TEST_CASE("guardian ability: the shout draws the rings and takes the aimed enemy, no other") {
@@ -139,7 +138,7 @@ TEST_CASE("guardian ability: the shout draws the rings and takes the aimed enemy
       before = #rings
       step({ "shout" })
       after = #rings
-      top_a, value_a = combat.top_threat(A)
+      value_a = threat(A, 1)
       b_value = threat(B, 1)
       c_value = threat(C, 1)
       d_value = threat(D, 1)
@@ -151,7 +150,6 @@ TEST_CASE("guardian ability: the shout draws the rings and takes the aimed enemy
     CHECK(vm.num("#sounds") == 1.0);                              // one cue, at the shout, at the player
     CHECK(vm.num("sounds[1].id") == vm.num("T.shout_sound"));
     CHECK(vm.truthy("sounds[1].x == 0 and sounds[1].y == 0"));
-    CHECK(vm.num("top_a") == 1.0);
     CHECK(vm.num("value_a") == vm.num("T.threat_value"));
     CHECK(vm.num("b_value") == 0.0);
     CHECK(vm.num("c_value") == 0.5);
@@ -216,7 +214,7 @@ TEST_CASE("guardian ability: an entry that was 0 is put below zero at the end, a
       step({ "shout" })
       taunted = threat(B, 1)
       for i = 1, 1500 do
-        if i % 100 == 1 then hit_hook({ ebx = make_hit(11, 1, 10) }) end       -- B hits the player: an engagement
+        if i % 100 == 1 then kyubu.hit(11, 1, 10) end                            -- B hits the player: an engagement
         world_steps(1)
       end
       ended = threat(B, 1)
@@ -241,38 +239,28 @@ TEST_CASE("guardian ability: the taunted creature's hits on the player are cut, 
     vm.run(kFakeSlot);
     vm.run(kScene);
     vm.run(R"LUA(
+      kyubu.model.slots["skills_unleashed:taunt_bolts"] = 2570
       aim_at(0, 20, 0)
       step({ "shout" })
-      h_taunted = make_hit(10, 1, 100); hit_hook({ ebx = h_taunted })       -- A hits the player
-      h_other = make_hit(11, 1, 100); hit_hook({ ebx = h_other })           -- B hits the player
-      h_a_on_b = make_hit(10, 11, 100); hit_hook({ ebx = h_a_on_b })        -- A hits someone else
-      tint_hook({ esi = A, esp = stack })
-      a_colour = { colour_b[0], colour_b[1], colour_b[2], colour_b[3] }
-      colour_b[0], colour_b[1], colour_b[2] = 1, 1, 1
-      tint_hook({ esi = B, esp = stack })
-      b_colour = { colour_b[0], colour_b[1], colour_b[2] }
-      colour_b[0], colour_b[1], colour_b[2] = 1, 1, 1
-      ffi.cast("int32_t*", A + O.stun)[0] = -5000
-      gate_hook({ esi = A })
-      a_faked = ffi.cast("int32_t*", A + O.stun)[0]
-      mctx = { esi = A, eax = 0x1000, esp = stack }
-      model_hook(mctx)
-      a_restored = ffi.cast("int32_t*", A + O.stun)[0]
-      ffi.cast("int32_t*", B + O.stun)[0] = -5000
-      gate_hook({ esi = B })
-      b_stun = ffi.cast("int32_t*", B + O.stun)[0]
+      world_steps(1)
+      h_taunted = kyubu.hit(10, 1, 100)                    -- A hits the player
+      h_other = kyubu.hit(11, 1, 100)                      -- B hits the player
+      h_a_on_b = kyubu.hit(10, 11, 100)                    -- A hits someone else
+      h_applied = kyubu.hit(10, 1, 65, 0, "combat.hit_applied")
+      a_tint = kyubu.game.tints[10]
+      b_tint = kyubu.game.tints[11]
+      a_mark = kyubu.game.marks[10]
+      b_mark = kyubu.game.marks[11]
     )LUA");
-    CHECK(vm.num("f32(h_taunted, 0x10)") == doctest::Approx(100.0 * vm.num("T.damage_factor")));
-    CHECK(vm.num("f32(h_other, 0x10)") == 100.0);
-    CHECK(vm.num("f32(h_a_on_b, 0x10)") == 100.0);
-    CHECK(vm.num("a_colour[2]") == doctest::Approx(vm.num("T.tint[2]")));
-    CHECK(vm.num("a_colour[3]") == doctest::Approx(vm.num("T.tint[3]")));
-    CHECK(vm.num("a_colour[4]") == 1.0);
-    CHECK(vm.truthy("b_colour[1] == 1 and b_colour[2] == 1 and b_colour[3] == 1"));
-    CHECK(vm.num("a_faked") == 1.0);
-    CHECK(vm.num("a_restored") == -5000.0);
-    CHECK(vm.num("mctx.eax") == double(0xB01700 + 2570));
-    CHECK(vm.num("b_stun") == -5000.0);
+    CHECK(vm.num("h_taunted.damage") == doctest::Approx(100.0 * vm.num("T.damage_factor")));
+    CHECK(vm.num("h_other.damage") == 100.0);
+    CHECK(vm.num("h_a_on_b.damage") == 100.0);
+    CHECK(vm.num("h_applied.damage") == 65.0);                   // observed: not cut a second time
+    CHECK(vm.num("a_tint[2]") == doctest::Approx(vm.num("T.tint[2]")));
+    CHECK(vm.num("a_tint[3]") == doctest::Approx(vm.num("T.tint[3]")));
+    CHECK(vm.truthy("b_tint == nil and b_mark == nil"));
+    CHECK(vm.num("a_mark.slot") == 2570.0);
+    CHECK(vm.num("a_mark.max_scale") == doctest::Approx(vm.num("T.bolts_max_scale")));
 }
 
 TEST_CASE("guardian ability: a creature that cannot be taunted for now is drawn blue, and only while the immunity runs") {
@@ -284,25 +272,20 @@ TEST_CASE("guardian ability: a creature that cannot be taunted for now is drawn 
     vm.run(R"LUA(
       aim_at(30, 0, 0)
       step({ "shout" })                          -- B is taunted
-      colour_b[0], colour_b[1], colour_b[2] = 1, 1, 1
-      tint_hook({ esi = B, esp = stack })
-      taunted_colour = { colour_b[0], colour_b[1], colour_b[2] }
+      world_steps(1)
+      taunted_tint = kyubu.game.tints[11]
       for i = 1, 1500 do
-        if i % 100 == 1 then hit_hook({ ebx = make_hit(11, 1, 10) }) end
+        if i % 100 == 1 then kyubu.hit(11, 1, 10) end
         world_steps(1)
       end                                        -- the taunt ran out: B is immune now
-      colour_b[0], colour_b[1], colour_b[2] = 1, 1, 1
-      tint_hook({ esi = B, esp = stack })
-      immune_colour = { colour_b[0], colour_b[1], colour_b[2] }
+      immune_tint = kyubu.game.tints[11]
       world_steps(1000)                          -- 20 s later
-      colour_b[0], colour_b[1], colour_b[2] = 1, 1, 1
-      tint_hook({ esi = B, esp = stack })
-      later_colour = { colour_b[0], colour_b[1], colour_b[2] }
+      later_tint = kyubu.game.tints[11]
     )LUA");
-    CHECK(vm.num("taunted_colour[2]") == doctest::Approx(vm.num("T.tint[2]")));
-    CHECK(vm.num("immune_colour[1]") == doctest::Approx(vm.num("T.immune_tint[1]")));
-    CHECK(vm.num("immune_colour[3]") == doctest::Approx(vm.num("T.immune_tint[3]")));
-    CHECK(vm.truthy("later_colour[1] == 1 and later_colour[2] == 1 and later_colour[3] == 1"));
+    CHECK(vm.num("taunted_tint[2]") == doctest::Approx(vm.num("T.tint[2]")));
+    CHECK(vm.num("immune_tint[1]") == doctest::Approx(vm.num("T.immune_tint[1]")));
+    CHECK(vm.num("immune_tint[3]") == doctest::Approx(vm.num("T.immune_tint[3]")));
+    CHECK(vm.truthy("later_tint == nil"));
 }
 
 TEST_CASE("guardian ability: a taunt ends when the taunted creature dies, and the map is not written for it") {

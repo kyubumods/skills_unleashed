@@ -134,7 +134,6 @@ TEST_CASE("fx: a rectangle of single particles at rest lies flat round its centr
 }
 
 TEST_CASE("fx: a missing interface returns quietly and logs once") {
-    // covers: skills-unleashed-mod/One package that depends on EMTweaks: The effects interface is missing at run time
     Vm vm;
     vm.run("fx = require('skills_unleashed.lib.fx')");
     vm.run("a = fx.shockwave({ pos = { 0, 0, 0 } }); b = fx.shockwave({ pos = { 0, 0, 0 } }); c = fx.burst({}, { 0, 0, 0 }); "
@@ -345,7 +344,6 @@ TEST_CASE("fx: a ghost gets the model's bytes, its place, turn, voxel, colour an
 }
 
 TEST_CASE("fx: the steering takes particles to the nearest point of a line, shrinks them on the way in and ends them there") {
-    // covers: "they also need to be smaller and fade into it"
     Vm vm;
     vm.run(R"LUA(
       ffi = require("ffi")
@@ -405,49 +403,25 @@ TEST_CASE("fx: the steering takes particles to the nearest point of a line, shri
     CHECK(vm.truthy("other"));
 }
 
-TEST_CASE("fx: smoke steering: a shorter life cut at random, shrinking with age, slowed and pushed up") {
-    // covers: the Assassin's smoke: short-lived particles, not the game's 4 s cubes
+TEST_CASE("fx: particles with their own life and motion are made by the loader's particle_spawn, not by EMTweaks") {
     Vm vm;
+    vm.run(kFakeInterfaces);
     vm.run(R"LUA(
-      ffi = require("ffi")
-      fx = require("skills_unleashed.lib.fx")
-      local O = fx.particle_offsets
-      keep = {}
-      local function buffer(n) local b = ffi.new("uint8_t[?]", n); keep[#keep + 1] = b; return tonumber(ffi.cast("uint32_t", ffi.cast("void*", b))) end
-      gc = buffer(O.list + 0x10)
-      head, a = buffer(0x10), buffer(0x100)
-      ffi.cast("uint32_t*", gc + O.list)[0] = head
-      ffi.cast("uint32_t*", head)[0] = a
-      ffi.cast("uint32_t*", a)[0] = head
-      cell = ffi.new("uint32_t[1]", gc)
-      kyubu.symbols["cube::game_controller"] = tonumber(ffi.cast("uint32_t", ffi.cast("void*", cell)))
-      P = a + 8
-      local function f(off) return ffi.cast("float*", P + off) end
-      local function i(off) return ffi.cast("int32_t*", P + off) end
-      f(O.scale)[0], i(O.life)[0], i(O.age)[0] = 0.2, 4000, 0
-      f(O.vel)[0], f(O.vel)[2] = 2.0, 0.0
-      fx.rule("smoke", { scale = 0.2, life_ms = 1000, life_jitter = 0.5, shrink = true, levels = 4, drag = 1.0, rise = 2.0 })
-      fx.steer(100)
-      life1, scale1, vx1, vz1 = i(O.life)[0], f(O.scale)[0], f(O.vel)[0], f(O.vel)[2]
-      i(O.age)[0] = math.floor(life1 * 0.6)              -- 40 % of its life left: 2 of the 4 steps
-      fx.steer(100)
-      scale2 = f(O.scale)[0]
-      i(O.age)[0] = math.floor(life1 * 0.3)              -- younger again: it does not grow back
-      fx.steer(100)
-      scale3 = f(O.scale)[0]
-      i(O.age)[0] = life1 - 1                            -- at its end: the smallest step
-      fx.steer(100)
-      scale4, life4 = f(O.scale)[0], i(O.life)[0]
+      smoke = { type = 4, scale = 0.2, color = { 0, 0, 0, 1 }, accel = { 1, 0, 0.5 }, spreading = 0.1,
+        life_ms = 1000, life_jitter = 0.5, scale_end = 0.05, drag = 1.0, rise = 2.0 }
+      one = fx.burst(smoke, { 65536, 131072, 196608 })
+      p = kyubu.game.particles[1]
+      made = fx.scatter(smoke, { 10, 20, 30 }, 3, 0.5, 2.0, 3.0)
+      q = kyubu.game.particles[4]
+      plain = fx.burst({ type = 1, count = 5, scale = 0.3 }, { 0, 0, 0 })
     )LUA");
-    CHECK(vm.num("life1") <= 1000.0);
-    CHECK(vm.num("life1") >= 500.0);
-    CHECK(vm.num("scale1") == doctest::Approx(0.2));
-    CHECK(vm.num("vx1") == doctest::Approx(2.0 * std::exp(-0.1)).epsilon(1e-4));   // slowed: e to the minus drag a second
-    CHECK(vm.num("vz1") == doctest::Approx(0.2));                                  // pushed up: rise x 0.1 s
-    CHECK(vm.num("scale2") == doctest::Approx(0.1));
-    CHECK(vm.num("scale3") == doctest::Approx(0.1));
-    CHECK(vm.num("scale4") == doctest::Approx(0.05));
-    CHECK(vm.num("life4") == vm.num("life1"));                                     // the life is cut once
+    CHECK(vm.truthy("one == true and p.pos[1] == 65536 and p.pos[3] == 196608 and p.type == 4 and p.scale == 0.2"));
+    CHECK(vm.truthy("p.life_ms == 1000 and p.life_jitter_ms == 500 and p.scale_end == 0.05 and p.drag == 1 and p.rise == 2"));
+    CHECK(vm.truthy("p.accel[1] == 1 and p.accel[3] == 0.5 and p.color[4] == 1"));
+    CHECK(vm.num("made") == 3.0);
+    CHECK(vm.truthy("q.count == 1 and q.life_ms == 1000 and q.scale_end == 0.05"));
+    CHECK(vm.num("#kyubu.game.particles") == 4.0);                              // the plain burst is EMTweaks'
+    CHECK(vm.truthy("plain == true and calls[#calls].kind == 'burst' and calls[#calls].count == 5"));
 }
 
 TEST_CASE("fx: a scatter puts single particles in an upright cylinder, each pushed out from its axis") {

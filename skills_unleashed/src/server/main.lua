@@ -4,16 +4,15 @@
 --
 -- The server defines EVERY ability of the mod, in the client's order (logic/roster.lua), with the client's duration, cost, rank limit
 -- and cooldown: the loader numbers an ability by its place in the registry and the server looks a player's mode number up in its own
--- registry (replay server-berserker-0720: a server with one ability found nothing for the client's number). An ability that has no
--- server module yet (src/server/<spec>.lua) is defined as a stub, which runs no code; moving an ability is writing its module and
--- adding its name to MODULES.
+-- registry. An ability with no server module (src/server/<spec>.lua, named in MODULES) is defined as a stub, which runs no
+-- code.
 local PREFIX = "skills_unleashed"
 local roster = require(PREFIX .. ".logic.roster")
 local tuning = require(PREFIX .. ".lib.tuning")
 local snare = require(PREFIX .. ".lib.snare")
+local combat = require(PREFIX .. ".lib.combat")
 
--- The specializations that have a server module, in the order they were moved (Berserker, Fire Mage, Water Mage, Scout, Sniper,
--- Assassin, Ninja, Guardian).
+-- The specializations that have a server module.
 local MODULES = { berserker = true, fire_mage = true, water_mage = true, scout = true, sniper = true, assassin = true, ninja = true,
   guardian = true }
 
@@ -37,6 +36,8 @@ end
 local function register()
   -- Single-player's client VM roots a snared monster through this side (lib/snare); on Server.exe the handler refuses joined players.
   snare.serve()
+  -- ... and writes a monster's threat, hit flash and held stun through this side (lib/combat).
+  combat.serve()
   -- Single-player's client VM sends the Berserker's strike to this side (server/berserker.lua): only this VM may move a monster.
   local bok, berserker = pcall(require, PREFIX .. ".server.berserker")
   if bok then berserker.serve() else kyubu.warn(PREFIX .. ": server: berserker: " .. tostring(berserker)) end

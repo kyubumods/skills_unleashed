@@ -4,8 +4,8 @@
 // `cast { charge, spot }` event a joined client sends at its cast). The event is the one the same client sends when joined:
 // a third run captures it. Every applyHit (attacker, target, damage, stun) of the whole circle must be the same on both. The server's
 // checks refuse a cast whose charge the time held cannot give, a spot out of range or off the aim, a second cast and a cast with no
-// run. What stays unproved here: the game's own update of the server's copy between two client reports, and the delivery of the event
-// over the game connection (replay server-fire-mage-0720).
+// run. Not covered here: the game's own update of the server's copy between two client reports, and the delivery of the event
+// over the game connection.
 #include "doctest.h"
 
 #include "fake_world.hpp"
@@ -40,8 +40,6 @@ end)
 kyubu.symbols["cube::World::applyHit"] = addr_of(cb_apply)
 cb_stat = ffi.cast("float (__fastcall *)(void*)", function(p) return 10.0 end)
 kyubu.symbols["creature_damage"] = addr_of(cb_stat)
-cb_sound = ffi.cast("void (__fastcall *)(void*, void*, uint32_t, const void*, float, float)", function() end)
-kyubu.symbols["play_sound"] = addr_of(cb_sound)
 gc_b = ffi.new("uint8_t[?]", 0x100)
 controller_cell = ffi.new("uint32_t[1]", addr_of(gc_b))
 kyubu.symbols["cube::game_controller"] = addr_of(controller_cell)
@@ -52,6 +50,7 @@ function big_creature(id, x, y, z, hostile, hp)
   local small = creature(id, x, y, z, hostile, hp)
   local b = ffi.new("uint8_t[?]", 0x1500); keep[#keep + 1] = b
   local a = addr_of(b)
+  kyubu.game.grown(a, 0x1500)
   ffi.copy(ffi.cast("void*", a), ffi.cast("void*", small), 0x200)
   return a
 end
@@ -76,7 +75,12 @@ A = big_creature(10, 0, 22, 0, true, 1000000)
 B = big_creature(11, 0, 40, 0, true, 1000000)
 C = big_creature(12, 6, 20, 0, true, 1000000)
 D = big_creature(13, 0, 20, 0, false, 1000000)
-cd_node = int_map(P + O.cooldowns, 120, 0)
+cd_node = int_map(P + 0x139C, 120, 0)
+local record_cooldown = kyubu.game.ability_cooldown_set      -- the harness's, which keeps .cooldowns
+kyubu.game.ability_cooldown_set = function(h, number, ms)
+  ffi.cast("int32_t*", cd_node + 0x14)[0] = ms
+  return record_cooldown(h, number, ms)
+end
 by_id = { [1] = P, [10] = A, [11] = B, [12] = C, [13] = D }
 order = { P, A, B, C, D }
 put(P, O.mp, 1.0)
@@ -233,7 +237,6 @@ TEST_CASE("parity: a smaller charge gives the same smaller circle on both") {
 }
 
 TEST_CASE("parity: an aim on a monster's body gives the same circle on the ground on both") {
-    // covers: server-fire-mage-0720 run 2 (the aim on su_dummy's body, 2.1 blocks over the ground the clients found)
     // Every creature stands on the ground (z 0) with a 2-block body; the player aims at A's chest, 2 north of the base aim.
     const char* scene = R"LUA(
       for _, c in ipairs(order) do body(c, 2) end

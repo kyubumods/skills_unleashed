@@ -1,7 +1,7 @@
 // The server side of the mod (src/server/, bundled into scripts/server.lua). The
 // server's Uppercut runs against a fake World with no local player (the shape of Server.exe's World), one sim.world_step a step.
 // applyHit is an FFI callback (fed by the stand-in for kyubu.game.hit) that records the attacker and takes the damage off the
-// target's hp. What stays unproved until a replay on Server.exe: the loader's event and hit there.
+// target's hp. Not covered here: the loader's event and hit on Server.exe.
 #include "doctest.h"
 
 #include "fake_world.hpp"
@@ -182,8 +182,6 @@ TEST_CASE("server: a joined Cube.exe's own server VM defines nothing") {
 }
 
 TEST_CASE("server: every module the server script requires is bundled into it or into common.lua") {
-    // covers: replay server-fire-mage-0720 run 1 (lib.ability_channel was missing from
-    // src/server.txt: the server's Fire Mage failed to define, and the abilities after it took the wrong numbers)
     Vm vm;
     vm.run(R"LUA(
       local function read(p) local f = assert(io.open(kyubu.MOD_DIR .. "/scripts/" .. p, "rb")); local t = f:read("*a"); f:close(); return t end

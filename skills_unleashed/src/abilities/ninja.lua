@@ -21,7 +21,7 @@
 -- hides from nothing: the monsters are the server's (server/ninja.lua). At the throw it sends `bomb { from, view }` to the server
 -- (lib/ability_channel), which throws its own bomb and runs true stealth on its monsters. The
 -- look stays this client's own; a `stealth_off` from the server (lib/world_events) with `revealed` for this player ends it: a
--- joined client does not see its own hits on monsters at its hit sites.
+-- joined client leaves that to the server.
 --
 -- Another player's Flash Bomb (a bystander) is drawn from the server's events alone: `bomb { owner, from, view }` throws a
 -- look-only copy that flies on this client's blocks (it hits nothing and stops at its own impact without a burst), `burst { owner,
@@ -52,6 +52,7 @@ local block = nil
 local state = logic.new_state()
 local state_world = nil
 local owner = 0                   -- the local player, as last seen in a step
+local owner_joined = false        -- this game is a joined client's, as of that step
 local pending = {}                -- the callbacks' news for the next step: { kind = "start"|"marker"|"end", ... }
 local handle = nil                -- the creature the loader gave the callbacks (for ability_end)
 local ended = false
@@ -199,7 +200,7 @@ end
 
 -- lib/sites on_hit: a hit the player deals ends true stealth, and the game's stealth with it.
 local function on_hit(attacker, victim, damage)
-  if owner == 0 then return nil end
+  if owner == 0 or owner_joined then return nil end   -- joined: the server judges the hit and sends `stealth_off`
   local why = logic.stealth_on_hit(state, combat.id(owner), attacker, victim, damage)
   if why then
     combat.set_stealth(owner, 0)
@@ -232,7 +233,7 @@ end
 local function unveil(step, id, why)
   veiled[id] = nil
   local c = combat.find(step.world, id)
-  if c then combat.set_stealth(c, 0) end
+  if c then combat.show_stealth(c, 0) end
   kyubu.info(("skills_unleashed: ninja: watched stealth of player %d ended (%s)"):format(id, why))
 end
 
@@ -289,7 +290,7 @@ local function watch_step(step)
     elseif v.left <= 0 then
       unveil(step, id, "no stealth_off came")
     else
-      combat.set_stealth(c, block.stealth_hold)
+      combat.show_stealth(c, block.stealth_hold)
     end
   end
 end
@@ -363,6 +364,7 @@ end
 local function tick(step)
   reset_for(step.world)
   owner = step.player
+  owner_joined = combat.is_joined(step.world)
   run_pending(step)
   for _, event in ipairs(logic.cast_step(block, state, step.dt)) do act(step, event) end
   flash_step(step.dt)

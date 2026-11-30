@@ -6,7 +6,7 @@
 # No borrowed pose: the game's pose 0 is the base and the tracks move it. The
 # three beats: hunch (the trunk leans forward and sinks, the head stays level, both hands hang low), toss (the right hand winds a
 # little back, then swings forward and up, underhand, to in front of the chest: fast at first, easing into the stop), and back.
-# The weapon hand is taken to be the right one, as for the Sniper (not read from the game).
+# The weapon hand is taken to be the right one, as for the Sniper.
 # The player may walk through it: nothing here moves the root, and the game moves the feet.
 # The trap is not in this clip: the script draws it, from `spawn`.
 # No blend: every track starts and ends at rest.

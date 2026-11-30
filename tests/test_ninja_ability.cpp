@@ -63,6 +63,7 @@ function big(id, x, y, z, hostile, w, h)
   local small = creature(id, x, y, z, hostile, 50)
   local b = ffi.new("uint8_t[?]", 0x1600); keep[#keep + 1] = b
   local a = addr_of(b)
+  kyubu.game.grown(a, 0x1600)
   ffi.copy(ffi.cast("void*", a), ffi.cast("void*", small), 0x200)
   ffi.cast("float*", a + 0x80)[0], ffi.cast("float*", a + 0x84)[0], ffi.cast("float*", a + 0x88)[0] = w, w, h
   return a
@@ -192,8 +193,6 @@ TEST_CASE("ninja ability: a bomb that strikes a creature stuns it, and the camer
 }
 
 TEST_CASE("ninja ability: true stealth drops the threat every step, hides from the scan and holds the stealth; a hit dealt ends it") {
-    // covers: only an enemy that holds the player is written (one far away and never aggroed got an entry and, after the end,
-    // came for the player from any distance), and the entries are erased at the end except one a hit raised since
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kScene);

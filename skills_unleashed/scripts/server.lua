@@ -135,14 +135,12 @@ package.preload["skills_unleashed.lib.bow"] = function(...)
 --
 -- Everything is hooked once, by install(), and stays: a hook written while the game runs stops every thread for a moment, which
 -- would be a hitch at each cast. Nothing here detours a function that a worker thread calls: Lua that waits for one of the game's
--- locks keeps the Lua state from the main thread, which holds that lock (a detour of save_character froze the game).
+-- locks keeps the Lua state from the main thread, which holds that lock (a detour of save_character would freeze the game).
 -- A callback that fails is caught and logged once.
 -- Another player's arrow (a joined client watching them): their client made it kind 1 with no skill flag, which this client would
 -- draw as a spell (a fireball) and end with a spell's explosion. A projectile of that shape whose shooter `handlers.watched(id)`
 -- names is drawn as the mod's arrow, flies through creatures (its hits are the server's: none is made here) and ends as an arrow;
 -- handlers.on_watched_flight and on_watched_surface give the looks.
--- Not proved in the game: the lock (read statically), death with the bow in the hand, the charge's hush (read
--- statically), a joined client.
 local ffi = require("ffi")
 local units = require("skills_unleashed.lib.units")
 
@@ -150,7 +148,7 @@ local M = {}
 
 -- cube::GameController
 local GC_PLAYER = 0x8006D0
-local GC_CAMERA = 0x140                                        -- camera_position: the camera's eye, three int64 in world units
+
 local KEY_M1, KEY_M2 = 4, 5                                    -- the key bytes of the two mouse buttons
 local BAR_CONTROLLER = 0x10                                    -- [ESP+0x10] at the bar site: the game controller
 local SAVE_PLAYER = 0x0C                                       -- [EBP+0xC] at the save site: the player the copy was made of
@@ -180,7 +178,7 @@ local CHARGE_SOUND, SOUND_VOLUME = 0x740, 0x14                 -- below EBP at t
 
 M.MARK = MARK
 M.offsets = { mode = C_MODE, charged = C_CHARGED, spent = C_SPENT, slot_left = SLOT_LEFT, slot_right = SLOT_RIGHT, item_size = ITEM_SIZE, item_mark = I_MARK,
-  item_level = I_LEVEL, gc_player = GC_PLAYER, gc_camera = GC_CAMERA, save_player = SAVE_PLAYER, proj_pos = PR_POS,
+  item_level = I_LEVEL, gc_player = GC_PLAYER, save_player = SAVE_PLAYER, proj_pos = PR_POS,
   proj_vel = PR_VEL, proj_skill = PR_SKILL, proj_kind = PR_KIND, proj_age = PR_AGE, shot_creature = SHOT_CREATURE,
   shot_projectile = SHOT_PROJECTILE, stop_flag = STOP_FLAG, inv_tabs = INV_TABS, held_count = HELD_COUNT, held_item = HELD_ITEM,
   bag_slot = BAG_SLOT, bag_item = BAG_ITEM, charge_sound = CHARGE_SOUND, sound_volume = SOUND_VOLUME }
@@ -222,9 +220,14 @@ M.local_player = local_player
 
 -- The camera's eye in blocks (x, y, z), or nil outside a game. The crosshair's ray runs from it through the player's aim.
 function M.camera()
-  local gc = controller()
-  if gc == 0 then return nil end
-  return units.to_blocks(i64(gc + GC_CAMERA)), units.to_blocks(i64(gc + GC_CAMERA + 8)), units.to_blocks(i64(gc + GC_CAMERA + 16))
+  local g = kyubu and kyubu.game
+  if not (g and g.camera_get) then return nil end
+  local cam, why = g.camera_get()
+  if not cam then
+    warn_once("camera:" .. tostring(why), "camera_get refused: " .. tostring(why))
+    return nil
+  end
+  return units.to_blocks(cam.eye[1]), units.to_blocks(cam.eye[2]), units.to_blocks(cam.eye[3])
 end
 
 -- ---- what the creature is doing ------------------------------------------------------------------------------------------
@@ -751,24 +754,28 @@ end
 
 -- @module skills_unleashed.lib.combat (lib/combat.lua)
 package.preload["skills_unleashed.lib.combat"] = function(...)
--- skills_unleashed.lib.combat: the game's own structures, through the FFI, for the abilities that hit or move creatures.
--- These are the combat calls proved in play, made reusable:
---   * the creatures are the nodes of the std::map at World+4 (mapping/atlas/core.md);
+-- skills_unleashed.lib.combat: the creatures, for the abilities that hit or move them.
+-- The combat calls the abilities share:
+--   * a creature is passed around as its address: the creatures are the nodes of the std::map at World+4
+--     (mapping/atlas/core.md). Its fields are read and written through kyubu.game, by the handle its game id gives;
 --   * a World step is the loader's sim.world_step event, once per step on Cube.exe and on
 --     Server.exe; combat.defer(fn) runs fn in the next one, combat.every(fn) in each;
 --   * a hit is kyubu.game.hit (cube::World::hitCreature with the stun and the push direction mapped), so kills give XP and threat
 --     like any hit, armor or resistance applies, the damage number shows, and the stun is exactly the one asked for. It can only
 --     be made inside a World step;
 --   * a launch is a write to the target's velocity after the hit (a hit with a stun zeroes it);
---   * a taunt is a write into the monster's threat map (top_threat, set_threat): its combat AI attacks the largest entry.
+--   * a taunt is a write into the monster's threat map (set_threat): its combat AI attacks the largest entry.
 -- A joined client does not apply hits on monsters (the server does): combat.can_hit() says so, and an ability then only moves.
--- Server.exe: the same file runs there. Its World has no local player (World+0xB8 = 0, not joined), so combat.is_server(world)
--- is true and step.player is nil. Server twins in mapping/server-0x51EA94D5: creature_damage, creature_map_slot 0x402B10,
--- creature_map_erase 0x40A1D0. It has no sound.
--- Needs Kyubu API 1.4 (sim.world_step and kyubu.game.hit); with an older loader no hit is made and nothing runs in a step.
+-- Who writes: a creature is written only by the side that owns it. On Cube.exe the client side owns the local player alone, so in
+-- single-player a write to a monster from the client VM (threat, hit flash, held stun and slow) is sent to the server VM over the loopback
+-- channel `skills_unleashed:creature`; combat.serve() there makes it, and takes it only from KY_CONN_LOCAL_CLIENT. It then
+-- takes hold at the server side's next update.
+-- Server.exe: the same file runs there. combat.is_server() is true and its World has no local player (World+0xB8 = 0), so
+-- step.player is nil. It has no sound.
+-- Needs Kyubu API 1.6.
 -- Offsets: from the start of a Creature* (its entity data begins at +0x10).
--- The tree walk and the field reads are unit-tested against a fake World built in memory (the test process is 32 bit like the
--- game); the hit against a stand-in for kyubu.game.hit.
+-- The tree walk is unit-tested against a fake World built in memory (the test process is 32 bit like the game); the reads and
+-- writes against a stand-in for kyubu.game over that memory.
 local ffi = require("ffi")
 local bit = require("bit")
 local units = require("skills_unleashed.lib.units")
@@ -776,40 +783,23 @@ local effect_log = require("skills_unleashed.lib.effect_log")
 
 local M = {}
 
--- cube::Creature offsets (the data starts at +0x10)
-local C_ID, C_POS, C_YAW, C_VEL, C_EXTRA, C_FLAGS = 0x08, 0x10, 0x30, 0x34, 0x4C, 0x5C
-local C_HOSTILE, C_STUN, C_HP, C_MP = 0x60, 0x12C, 0x16C, 0x170
-local C_MODE, C_MODE_TIME, C_CHARGED = 0x68, 0x6C, 0x144           -- cube::CreatureData.current_mode, mode_start_time (the time in the mode, ms) and charged_mp
-local GC_KEY_ABILITY4 = 9                -- the key byte of the fourth ability: GameController + 4 + the bar's index 5 (probe fire-mage-charge)
-local C_FLASH = 0x1184                       -- cube::Creature.hit_flash
-local C_COOLDOWNS = 0x139C                   -- cube::Creature.ability_cooldowns: std::map<int ability id, int ms left>
-local C_THREAT = 0x13A4                      -- cube::Creature.threat: std::map<uint64 attacker id, float threat>
-local C_STEALTH = 0x1190                     -- cube::Creature.stealth: 0 to 1, the game's stealth (probe ninja-scan-skip)
-local C_SCALE = 0x80                         -- cube::AppearanceData.scale: the hitbox, blocks; z is its height
-local C_RAY = 0x160                          -- cube::CreatureData.ray_hit: the aim, 3 floats, blocks from the creature's position
-local C_MAIN_HAND = 0xAA8                    -- cube::CreatureData.equipment[7]: the weapon the bar and the modes follow
-local C_OFF_HAND = 0x990                     -- equipment[6], the other hand
-local I_TYPE, I_SUB, TYPE_WEAPON = 0x00, 0x01, 3   -- cube::ItemData: type, sub_type (weapons: 3 dagger, 4 fist, 5 longsword, ...)
+local C_ID = 0x08                            -- cube::Creature: the game id, which creature_find takes
+local C_STEALTH = 0x1190                     -- cube::Creature.stealth, for another player's creature (show_stealth)
+local GC_KEY_ABILITY4 = 9                -- the key byte of the fourth ability: GameController + 4 + the bar's index 5
+local SLOT_MAIN_HAND, SLOT_OFF_HAND = 7, 6   -- equipment slots: the weapon the bar and the modes follow, then the other hand
+local TYPE_WEAPON = 3                        -- cube::ItemData.type (weapons' sub_type: 3 dagger, 4 fist, 5 longsword, ...)
 -- cube::World offsets
-local W_JOINED, W_PLAYER = 0xB4, 0xB8
+local W_PLAYER = 0xB8
 -- the nodes of the creature map: left, parent, right, color, isnil, then the key at +0x10 and the creature at +0x18
-local N_LEFT, N_PARENT, N_RIGHT, N_ISNIL, N_KEY, N_CREATURE = 0x00, 0x04, 0x08, 0x0D, 0x10, 0x18
-local N_VALUE = 0x18                     -- the value of a map of floats (a threat map) sits where the creature pointer does
-local N_INT_VALUE = 0x14                 -- the value of a map from int to int (the cooldowns): it follows the 4-byte key
+local N_LEFT, N_PARENT, N_RIGHT, N_ISNIL, N_CREATURE = 0x00, 0x04, 0x08, 0x0D, 0x18
 local MAX_NODES = 20000                      -- a guard against a corrupt tree
-local FLAG_ON_GROUND = 1                     -- physics_flags bit 0
-local FLAG_IN_WATER = 2                      -- physics_flags bit 1: in water (a swimming creature is never on the ground)
 
-M.offsets = { id = C_ID, pos = C_POS, yaw = C_YAW, vel = C_VEL, extra = C_EXTRA, flags = C_FLAGS, hostile = C_HOSTILE,
-  stun = C_STUN, hp = C_HP, mp = C_MP, cooldowns = C_COOLDOWNS, threat = C_THREAT, stealth = C_STEALTH, ray_hit = C_RAY, main_hand = C_MAIN_HAND, off_hand = C_OFF_HAND, joined = W_JOINED, player = W_PLAYER }
+M.offsets = { id = C_ID, stealth = C_STEALTH, player = W_PLAYER }
+M.CHANNEL = "skills_unleashed:creature"
 
 local function u8(a) return ffi.cast("uint8_t*", a)[0] end
 local function u32(a) return ffi.cast("uint32_t*", a)[0] end
-local function i32(a) return ffi.cast("int32_t*", a)[0] end
-local function f32(a) return ffi.cast("float*", a)[0] end
 local function i64(a) return tonumber(ffi.cast("int64_t*", a)[0]) end
-local function put_f32(a, v) ffi.cast("float*", a)[0] = v end
-local function put_i32(a, v) ffi.cast("int32_t*", a)[0] = v end
 
 local warned = {}
 local function warn_once(key, text)
@@ -818,44 +808,21 @@ local function warn_once(key, text)
   if kyubu and kyubu.warn then kyubu.warn("skills_unleashed: combat: " .. text) end
 end
 
-local damage_stat_fn = nil                   -- the attacker's damage stat, __fastcall(cube::Creature*) -> float
-local protection_fn = {}                     -- [true] cube::Creature::resistance, [false] cube::Creature::armor: thiscall () -> float
-local play_sound_fn = nil                    -- play_sound(GameController*, id, int64 pos[3]*, volume, pitch), thiscall, ret 0x10
 local controller_at = nil                    -- the address of the global that holds the GameController*
-local map_slot_fn = nil                    -- creature_map_slot, thiscall(std::map*, const int64_t* id) -> float* (inserts a missing id)
-local map_erase_fn = nil                  -- creature_map_erase, thiscall(std::map*, void** out_next, void* node): erase(iterator), ret 8
-local slot_key = ffi.new("int64_t[1]")
-local erase_next = ffi.new("void*[1]")
 
 local function loader_has_hit()
   local g = kyubu and kyubu.game
   return g ~= nil and g.hit ~= nil and g.creature_find ~= nil
 end
 
--- Resolves the game functions. Returns true when a hit can be made (the loader has kyubu.game.hit).
+-- Resolves what is needed. Returns true when a hit can be made (the loader has kyubu.game.hit).
 function M.init()
-  local d = kyubu.symbol("creature_damage")
-  if d then damage_stat_fn = ffi.cast("float(__fastcall*)(void*)", d) end
-  local r = kyubu.symbol("cube::Creature::resistance")
-  if r then protection_fn[true] = ffi.cast("float(__fastcall*)(void*)", r) end
-  local a = kyubu.symbol("cube::Creature::armor")
-  if a then protection_fn[false] = ffi.cast("float(__fastcall*)(void*)", a) end
-  local m = kyubu.symbol("creature_map_slot")
-  if m then map_slot_fn = ffi.cast("float*(__fastcall*)(void*, void*, const int64_t*)", m) end
-  local e = kyubu.symbol("creature_map_erase")
-  if e then map_erase_fn = ffi.cast("void*(__fastcall*)(void*, void*, void**, void*)", e) end
-  local s = kyubu.symbol("play_sound")
-  local g = kyubu.symbol("cube::game_controller")
-  if s and g then
-    play_sound_fn = ffi.cast("void(__fastcall*)(void*, void*, uint32_t, const void*, float, float)", s)
-    controller_at = g
-  end
+  controller_at = kyubu.symbol("cube::game_controller")
   return loader_has_hit()
 end
 
--- Calls fn(node) for every node of a std::map the game builds (in key order: a head node whose left is the first node). The
--- World's creature map is one, and so are the maps inside a creature (threat, +0x13A4). `map` is the address of the std::map
--- member, that is of the word that holds the head pointer.
+-- Calls fn(node) for every node of a std::map the game builds (in key order: a head node whose left is the first node): the
+-- World's creature map. `map` is the address of the std::map member, that is of the word that holds the head pointer.
 local function each_node(map, fn)
   local head = u32(map)
   if head == 0 then return end
@@ -887,109 +854,228 @@ function M.each_creature(world, fn)
   end)
 end
 
+function M.id(c) return i64(c + C_ID) end
+
+-- ---- reading through the loader -------------------------------------------------------------------------------------------
+
+-- The loader's handle of creature `c` (an address), or nil and why.
+local function handle(c)
+  local g = kyubu and kyubu.game
+  if not (g and g.creature_find) then return nil, "no kyubu.game" end
+  return g.creature_find(M.id(c))
+end
+
+-- creature_get of creature `c`: { hp, pos (units), yaw, hostile, flags, ... }, or nil and why.
+local function info(c)
+  local h, why = handle(c)
+  if not h then return nil, why end
+  return kyubu.game.creature_get(h)
+end
+
+-- The loader's state of creature `c` (an address): { pos, velocity, knock, stun_ms, mp, box, ... }, or nil and why.
+function M.state(c)
+  local g = kyubu and kyubu.game
+  if not (g and g.creature_find and g.creature_state_get) then return nil, "this Kyubu has no creature_state_get" end
+  local h, why = g.creature_find(M.id(c))
+  if not h then return nil, why end
+  return g.creature_state_get(h)
+end
+
+-- One member of the state, `missing` for a creature that cannot be read.
+local function member(c, key, missing)
+  local s = M.state(c)
+  local v = s and s[key]
+  if v == nil then return missing end
+  return v
+end
+
+-- Writes the keys of `t` (creature_state_set's: velocity = {x, y, z}, knock = {x, y, z}, stun_ms, ...; a vector's part left out
+-- keeps its value) to creature `c`. Returns true, or false and why (logged once).
+local function set_state(c, t)
+  local g = kyubu and kyubu.game
+  if not (g and g.creature_find and g.creature_state_set) then
+    warn_once("state_set", "this Kyubu has no creature_state_set: creatures are not moved")
+    return false, "no creature_state_set"
+  end
+  local h, why = g.creature_find(M.id(c))
+  if not h then return false, why end
+  local ok, err = g.creature_state_set(h, t)
+  if not ok then
+    warn_once("state_set:" .. tostring(err), "creature_state_set refused: " .. tostring(err))
+    return false, err
+  end
+  return true
+end
+
+-- ---- writes to a monster: by this side, or by the server VM of a single-player game ----------------------------------------
+
+local function finite(v) return type(v) == "number" and v == v and v > -math.huge and v < math.huge end
+
+-- op -> function(game, handle, message): the write, by the side that owns the creature.
+local WRITES = {
+  threat = function(g, h, m) return g.creature_threat_set(h, m.by, m.value) end,
+  forget = function(g, h, m) return g.creature_threat_erase(h, m.by) end,
+  flash = function(g, h, m) return g.creature_state_set(h, { hit_flash = m.value }) end,
+  stun = function(g, h, m) return g.creature_state_set(h, { stun_ms = m.value }) end,
+  slow = function(g, h, m) return g.creature_state_set(h, { slowed_ms = m.value }) end,
+}
+
+local function apply(m)
+  local g = kyubu.game
+  local h, why = g.creature_find(m.id)
+  if not h then return false, why end
+  local ok, err = WRITES[m.op](g, h, m)
+  if not ok then
+    warn_once(m.op .. ":" .. tostring(err), "the write of a creature's " .. m.op .. " was refused: " .. tostring(err))
+    return false, err
+  end
+  return true
+end
+
+-- Makes write `m` ({ op, by, value }) on creature `c`. On the client side of Cube.exe it is sent to the server VM; a joined
+-- client has none to send it to and writes nothing (the creature is its server's).
+local function monster_write(c, m)
+  if not (kyubu and kyubu.game) then return false, "no kyubu.game" end
+  m.id = M.id(c)
+  if kyubu.side ~= "client" then return apply(m) end
+  if M.is_joined() then return false, "joined" end
+  local ch = kyubu.channel
+  if not ch then return false, "this Kyubu has no channels" end
+  local ok, err = ch.send(M.CHANNEL, ch.SERVER, m)
+  if not ok then
+    warn_once("send:" .. tostring(err), "a creature's " .. m.op .. " could not be sent: " .. tostring(err))
+    return false, err
+  end
+  return true
+end
+
+-- The server VM's end of the loopback: makes the write the local client names.
+local told = {}
+local function on_message(conn, m)
+  if conn ~= kyubu.channel.LOCAL_CLIENT then
+    warn_once("conn:" .. tostring(conn), "a creature message from connection " .. tostring(conn) ..
+      " was refused (only the local client)")
+    return
+  end
+  if type(m) ~= "table" or not WRITES[m.op] or not finite(m.id) then return end
+  if m.op == "threat" or m.op == "forget" then
+    if not finite(m.by) then return end
+  end
+  if m.op ~= "forget" and not finite(m.value) then return end
+  if apply(m) and not told[m.op] then          -- once for each kind: a game's log then shows that the path works
+    told[m.op] = true
+    kyubu.info(("skills_unleashed: server: combat: the client's first %s write: creature %d"):format(m.op, m.id))
+  end
+end
+M._on_message = on_message                      -- for the unit test
+
+local served = false
+
+-- Registers the loopback channel's handler on the server side (call it once from the server script, at lifecycle.register).
+function M.serve()
+  if served then return true end
+  local ch = kyubu.channel
+  if not ch then return false end
+  local ok, err = ch.register(M.CHANNEL, function(conn, t)
+    local fine, e = pcall(on_message, conn, t)
+    if not fine then warn_once("msg:" .. tostring(e), "message error: " .. tostring(e)) end
+  end)
+  if not ok then
+    warn_once("register", "the channel could not be registered (" .. tostring(err) .. "): single-player writes to monsters fail")
+    return false
+  end
+  served = true
+  return true
+end
+
 -- ---- threat: what a creature's combat AI attacks (mapping/atlas/ai.md, "Target choice") ----------------------------------
 -- The target of a monster is the key of the largest value in its threat map (cube::Creature::topThreat, 0x4451F0), looked up in
 -- the World and kept while it exists. Writing a large value for an id makes the monster walk to that creature from any
 -- distance and keep it, whatever else hurts it. The chase lowers the value by 0.9 each step, so a taunt writes it again each step.
 
--- The id with the largest threat on creature `c` and the value (a tie goes to the later key, as the game's walk does); 0, 0 when
--- the map is empty.
-function M.top_threat(c)
-  local best_id, best = 0, 0.0
-  each_node(c + C_THREAT, function(node)
-    local id, v = i64(node + N_KEY), f32(node + N_VALUE)
-    if id ~= 0 and best <= v then best_id, best = id, v end
-  end)
-  return best_id, best
-end
-
--- The node of creature `c`'s threat map that holds `id`, or nil.
-local function threat_node(c, id)
-  local found = nil
-  each_node(c + C_THREAT, function(node)
-    if i64(node + N_KEY) == id then found = node end
-  end)
-  return found
+-- The threat creature `c` holds for `id`, or nil when its map has no entry for it.
+local function threat_entry(c, id)
+  local h = handle(c)
+  local list = h and kyubu.game.creature_threat_list(h)
+  for _, e in ipairs(list or {}) do
+    if e.id == id then return e.value end
+  end
+  return nil
 end
 
 -- The threat creature `c` holds for `id`, 0 when it holds none.
-function M.threat_of(c, id)
-  local node = threat_node(c, id)
-  return node and f32(node + N_VALUE) or 0.0
-end
+function M.threat_of(c, id) return threat_entry(c, id) or 0.0 end
 
 -- True when creature `c`'s threat map has an entry for `id`, whatever its value (the game inserts entries of 0 when it only
 -- looks one up). set_threat on a creature without one inserts it.
-function M.holds_threat(c, id) return threat_node(c, id) ~= nil end
+function M.holds_threat(c, id) return threat_entry(c, id) ~= nil end
 
--- Erases the entry creature `c` holds for `id` when its value is at most `at_most`, through the game's own erase so the map
--- stays a valid tree. Returns true when one was erased. An entry left in the map, even below 0, comes back as 0.01 (probe
--- ninja-scan-skip) and then makes `id` the monster's target from any distance; an erased one is gone until the game adds it.
+-- Erases the entry creature `c` holds for `id` when its value is at most `at_most`. Returns true when one is erased. An entry
+-- left in the map, even below 0, comes back as 0.01 and then makes `id` the monster's target from any distance; an erased one
+-- is gone until the game adds it.
 function M.forget_threat(c, id, at_most)
-  if not map_erase_fn then
-    warn_once("erase", "creature_map_erase has no symbol: a dropped threat stays in the map")
-    return false
-  end
-  local node = threat_node(c, id)
-  if not node or f32(node + N_VALUE) > at_most then return false end
-  map_erase_fn(ffi.cast("void*", c + C_THREAT), nil, erase_next, ffi.cast("void*", node))
-  return true
+  local v = threat_entry(c, id)
+  if not v or v > at_most then return false end
+  return (monster_write(c, { op = "forget", by = id }))
 end
 
--- Sets the threat creature `c` holds for `id` through the game's own map (creature_map_slot inserts the entry when it is
--- missing). Returns true, or false and the reason. Only the World that runs the monster decides: a joined client's copy of a
--- monster is not run there (the server picks its target), so the write does nothing useful on a client.
+-- Sets the threat creature `c` holds for `id` (the entry is added when it is missing). Returns true, or false and the reason.
+-- Only the World that runs the monster decides: a joined client's copy of a monster is not run there (the server picks its
+-- target), so nothing is written on a joined client.
 function M.set_threat(c, id, value)
-  if not map_slot_fn then
-    warn_once("slot", "creature_map_slot has no symbol: no threat can be written")
-    return false, "no symbol"
+  return monster_write(c, { op = "threat", by = id, value = value })
+end
+
+-- Sets the milliseconds left of creature `c`'s cooldown for ability `number` (ability_cooldown_set: only an entry the game has
+-- made is written, and the game makes one at the ability's first step). Returns true, or false and why.
+function M.set_cooldown(c, number, ms)
+  local g = kyubu.game
+  local h, why = g.creature_find(M.id(c))
+  if not h then return false, why end
+  local ok, err = g.ability_cooldown_set(h, number, ms)
+  if not ok then
+    warn_once("cooldown:" .. tostring(err), "ability_cooldown_set refused: " .. tostring(err))
+    return false, err
   end
-  slot_key[0] = id
-  local slot = map_slot_fn(ffi.cast("void*", c + C_THREAT), nil, slot_key)
-  if slot == nil then return false, "no slot" end
-  slot[0] = value
   return true
 end
 
--- Writes the milliseconds left of creature `c`'s cooldown for ability `number` (the game's own map: it counts every entry down
--- each step and refuses the ability while its entry is above 0). Only an entry the game has made is written: it makes one at the
--- ability's first step. Returns true when it was written.
-function M.set_cooldown(c, number, ms)
-  local done = false
-  each_node(c + C_COOLDOWNS, function(node)
-    if i32(node + N_KEY) == number then put_i32(node + N_INT_VALUE, ms); done = true end
-  end)
-  return done
+local function blocks(pos)
+  return pos.x / units.BLOCK, pos.y / units.BLOCK, pos.z / units.BLOCK
 end
 
--- A creature's position in blocks.
+-- A creature's position in blocks (0, 0, 0 for one that cannot be read).
 function M.position(c)
-  return i64(c + C_POS) / units.BLOCK, i64(c + C_POS + 8) / units.BLOCK, i64(c + C_POS + 16) / units.BLOCK
+  local i = info(c)
+  if not i then return 0, 0, 0 end
+  return blocks(i.pos)
 end
 
 -- Where the creature aims, in blocks: for the local player the point where the camera's ray meets the world, rewritten by the
 -- game every frame (mapping/atlas/combat.md). Returns x, y, z, or nil when it holds nothing (all zero) or no number.
 function M.aim(c)
-  local rx, ry, rz = f32(c + C_RAY), f32(c + C_RAY + 4), f32(c + C_RAY + 8)
+  local s = M.state(c)
+  if not s then return nil end
+  local rx, ry, rz = s.aim.x, s.aim.y, s.aim.z
   if rx ~= rx or ry ~= ry or rz ~= rz then return nil end
   if rx == 0 and ry == 0 and rz == 0 then return nil end
-  local x, y, z = M.position(c)
+  local x, y, z = blocks(s.pos)
   return x + rx, y + ry, z + rz
 end
 
-function M.id(c) return i64(c + C_ID) end
-function M.hp(c) return f32(c + C_HP) end
--- The mp (0 to 1; rage, focus or mana by the class), and a write of it.
-function M.mp(c) return f32(c + C_MP) end
-function M.set_mp(c, v) put_f32(c + C_MP, v) end
+function M.hp(c) local i = info(c); return i and i.hp or 0 end
+-- The mp (0 to 1; rage, focus or mana by the class), and a write of it. The writes below are for the local player (on
+-- Server.exe, any creature).
+function M.mp(c) return member(c, "mp", 0) end
+function M.set_mp(c, v) return set_state(c, { mp = v }) end
 -- The mp a hold mode has reserved (the game's charge bar); a mod ability that charges grows and clears it itself.
-function M.charged(c) return f32(c + C_CHARGED) end
-function M.set_charged(c, v) put_f32(c + C_CHARGED, v) end
+function M.charged(c) return member(c, "charge", 0) end
+function M.set_charged(c, v) return set_state(c, { charge = v }) end
 -- Writes the creature's time in its mode to 0. The loader reads the drop as a new activation (an `interrupted` end and a start),
 -- and the bound clip plays from its beginning.
-function M.restart_mode_time(c) put_i32(c + C_MODE_TIME, 0) end
-function M.mode_time(c) return u32(c + C_MODE_TIME) end
-function M.mode(c) return u8(c + C_MODE) end                        -- cube::CreatureData.current_mode
+function M.restart_mode_time(c) return set_state(c, { mode_ms = 0 }) end
+function M.mode_time(c) return member(c, "mode_ms", 0) end
+function M.mode(c) return member(c, "mode", 0) end
 -- Whether the key of the fourth ability (key 4) is held now. False when the game cannot be asked.
 function M.ability_key_down()
   if not controller_at then return false end
@@ -997,46 +1083,61 @@ function M.ability_key_down()
   if gc == 0 then return false end
   return u8(gc + GC_KEY_ABILITY4) ~= 0
 end
-function M.is_hostile(c) return u8(c + C_HOSTILE) == 1 end
-function M.is_alive(c) return f32(c + C_HP) > 0 end
-function M.is_enemy(c) return M.is_hostile(c) and M.is_alive(c) end
-function M.on_ground(c) return bit.band(u32(c + C_FLAGS), FLAG_ON_GROUND) ~= 0 end
+
+local function hostile(i) return i ~= nil and i.hostile == 1 end
+function M.is_hostile(c) return hostile(info(c)) end
+function M.is_alive(c) return M.hp(c) > 0 end
+function M.is_enemy(c) local i = info(c); return hostile(i) and i.hp > 0 end
+function M.on_ground(c) return member(c, "on_ground", false) end
 -- Resting on something: the ground or water, the pair the game's own jump checks.
-function M.landed(c) return bit.band(u32(c + C_FLAGS), FLAG_ON_GROUND + FLAG_IN_WATER) ~= 0 end
-function M.is_stunned(c) return i32(c + C_STUN) > 0 end
-function M.yaw_deg(c) return f32(c + C_YAW) end
+function M.landed(c)
+  local s = M.state(c)
+  return s ~= nil and (s.on_ground or s.in_water) == true
+end
+function M.is_stunned(c) return member(c, "stun_ms", 0) > 0 end
+function M.yaw_deg(c) local i = info(c); return i and i.yaw or 0 end
 
 -- The height of a creature's hitbox in blocks (AppearanceData.scale z), 0 when it reads as nonsense. A creature's position is the
--- middle of its hitbox: a still slime of scale 0.8 rested 0.40 above the ground (probe trap-body), the player stands 0.9 above it.
+-- middle of its hitbox: a still slime of scale 0.8 rests 0.40 above the ground, the player stands 0.9 above it.
 local MAX_SIZE = 64
 local function size(v)
-  if v ~= v or v <= 0 or v > MAX_SIZE then return 0 end
+  if v == nil or v ~= v or v <= 0 or v > MAX_SIZE then return 0 end
   return v
 end
-function M.height(c) return size(f32(c + C_SCALE + 8)) end
+local function height_of(box) return size(box and box.z) end
+local function half_width_of(box) return box and math.max(size(box.x), size(box.y)) / 2 or 0 end
+function M.height(c) return height_of(member(c, "box", nil)) end
 -- Half the width of a creature's hitbox on the ground (the larger of AppearanceData.scale x and y, halved), 0 when nonsense.
-function M.half_width(c) return math.max(size(f32(c + C_SCALE)), size(f32(c + C_SCALE + 4))) / 2 end
+function M.half_width(c) return half_width_of(member(c, "box", nil)) end
+
+local function table_of(c, i)
+  local x, y, z = 0, 0, 0
+  if i then x, y, z = blocks(i.pos) end
+  local s = M.state(c)
+  local box = s and s.box
+  return { addr = c, id = M.id(c), x = x, y = y, z = z, feet = z - height_of(box) / 2, half_width = half_width_of(box),
+    hp = i and i.hp or 0, stunned = s ~= nil and s.stun_ms > 0 }
+end
 
 -- A creature as a table for lib.volume: { addr, id, x, y, z (blocks: the middle of its hitbox), feet (blocks: the bottom),
 -- half_width (blocks), hp, stunned }.
-function M.read(c)
-  local x, y, z = M.position(c)
-  return { addr = c, id = M.id(c), x = x, y = y, z = z, feet = z - M.height(c) / 2, half_width = M.half_width(c),
-    hp = M.hp(c), stunned = M.is_stunned(c) }
-end
+function M.read(c) return table_of(c, info(c)) end
 
 -- The living hostile creatures of the World, as tables, `skip_addr` (the player) left out.
 function M.enemies(world, skip_addr)
   local out = {}
   M.each_creature(world, function(c)
-    if c ~= skip_addr and M.is_enemy(c) then out[#out + 1] = M.read(c) end
+    if c == skip_addr then return end
+    local i = info(c)
+    if hostile(i) and i.hp > 0 then out[#out + 1] = table_of(c, i) end
   end)
   return out
 end
 
-function M.player(world) return u32(world + W_PLAYER) end
--- True for the World of Server.exe: it runs no local player and is not joined to anything.
-function M.is_server(world) return u32(world + W_PLAYER) == 0 and u8(world + W_JOINED) == 0 end
+local function host() return kyubu and kyubu.host and kyubu.host() or {} end
+
+-- True on Server.exe: its World runs no local player and is not joined to anything.
+function M.is_server() return host().host == "server" end
 
 -- The address of the creature with `id` in the World's map, or nil.
 function M.find(world, id)
@@ -1044,11 +1145,12 @@ function M.find(world, id)
   M.each_creature(world, function(c) if i64(c + C_ID) == id then found = c end end)
   return found
 end
-function M.is_joined(world) return u8(world + W_JOINED) ~= 0 end
+-- True on a client joined to a server.
+function M.is_joined() return host().mode == "remote_client" end
 
 -- True when a hit can be made now; otherwise false and the reason (logged once).
-function M.can_hit(world)
-  if M.is_joined(world) then
+function M.can_hit()
+  if M.is_joined() then
     warn_once("joined", "a joined client does not apply hits on monsters: abilities only move")
     return false, "joined"
   end
@@ -1061,7 +1163,10 @@ end
 
 -- The attacker's damage stat (a positive number; 10 when the game says otherwise, logged once).
 function M.damage_stat(player)
-  local v = damage_stat_fn and damage_stat_fn(ffi.cast("void*", player)) or 0
+  local g = kyubu and kyubu.game
+  local h = handle(player)
+  local stats = h and g.creature_stats_get(h)
+  local v = stats and stats.damage or 0
   if v ~= v or v <= 0 then
     warn_once("stat", "the damage stat reads " .. tostring(v) .. ", using the default")
     v = 10
@@ -1075,7 +1180,7 @@ end
 -- nil: a hit with no attacker. `knock` {x, y, z} (blocks a second, x east, y north, z up) is the hit's direction: the game's applyHit
 -- makes it the target's knockback (a tenth of it on a target already stunned by an earlier hit); nil: none. Returns true when the hit
 -- landed (false: dodged, blocked, void, or refused, logged once).
-function M.hit(attacker_id, target, damage, stun_ms, magic, knock)
+function M.hit(attacker_id, target, damage, stun_ms, magic, knock, ignore_defense)
   local g = kyubu.game
   local th, why = g.creature_find(M.id(target))
   if not th then
@@ -1084,39 +1189,23 @@ function M.hit(attacker_id, target, damage, stun_ms, magic, knock)
   end
   local ah = nil
   if attacker_id and attacker_id ~= 0 then ah = g.creature_find(attacker_id) end   -- none: a hit with no attacker
-  local landed, err = g.hit(ah, th, { damage = damage, stun_ms = stun_ms or 0, magic = magic == true, knock = knock })
+  local landed, err = g.hit(ah, th, { damage = damage, stun_ms = stun_ms or 0, magic = magic == true, knock = knock,
+    ignore_defense = ignore_defense == true })
   if landed == nil then warn_once("hit:" .. tostring(err), "kyubu.game.hit refused: " .. tostring(err)) end
   return landed == true
 end
 
--- What the game's hit takes off creature `target`'s damage (hitCreature subtracts it and stops at 0): its resistance when `magic`,
--- else its armor. 0 when the game's function has no symbol (logged once).
-function M.protection(target, magic)
-  local fn = protection_fn[magic == true]
-  if not fn then
-    warn_once("protection", "cube::Creature::armor or ::resistance has no symbol: small hits may do nothing")
-    return 0
-  end
-  local v = fn(ffi.cast("void*", target))
-  if v ~= v or v < 0 then return 0 end
-  return v
-end
-
--- A hit (as M.hit) that the target's armor (resistance when `magic`) does not cut: that part is added first, so the game's
--- subtraction leaves `damage`. For the many small hits of a burning ground, which armor would take whole at a high level.
+-- A hit (as M.hit) that the target's armor (resistance when `magic`) does not cut. For the many small hits of a burning
+-- ground, which armor would take whole at a high level.
 function M.hit_through(attacker_id, target, damage, stun_ms, magic, knock)
-  return M.hit(attacker_id, target, damage + M.protection(target, magic), stun_ms, magic, knock)
+  return M.hit(attacker_id, target, damage, stun_ms, magic, knock, true)
 end
 
 -- True when the loader flags creature `c` (an address) unstoppable (creature_set_flags): a boss that no
 -- push, stun, snare or launch may move. False for any creature when the loader is older than API 1.3 or has no handle for it.
 function M.unstoppable(c)
-  local g = kyubu and kyubu.game
-  if not (g and g.creature_find) then return false end
-  local h = g.creature_find(M.id(c))
-  if not h then return false end
-  local info = h:get()
-  return info ~= nil and info.flags ~= nil and info.flags.unstoppable == true
+  local i = info(c)
+  return i ~= nil and i.flags ~= nil and i.flags.unstoppable == true
 end
 
 -- The height of the bottom of creature `c`'s hitbox (an address), in blocks: its position less half the hitbox's height, both read by
@@ -1138,33 +1227,6 @@ end
 -- (creature_state_get and creature_state_set), never by an offset here. A write is allowed only on the side that owns the
 -- creature: on Cube.exe the client side owns the local player alone, so the client VM may move its player and nothing else
 -- (KY_E_SIDE, logged once). Single-player monsters are moved by the server VM (abilities/berserker.lua sends it the strike).
-
--- The loader's state of creature `c` (an address): { pos, velocity, knock, stun_ms, ... }, or nil and why.
-function M.state(c)
-  local g = kyubu and kyubu.game
-  if not (g and g.creature_find and g.creature_state_get) then return nil, "this Kyubu has no creature_state_get" end
-  local h, why = g.creature_find(M.id(c))
-  if not h then return nil, why end
-  return g.creature_state_get(h)
-end
-
--- Writes the keys of `t` (creature_state_set's: velocity = {x, y, z}, knock = {x, y, z}, stun_ms, ...; a vector's part left out
--- keeps its value) to creature `c`. Returns true, or false and why (logged once).
-local function set_state(c, t)
-  local g = kyubu and kyubu.game
-  if not (g and g.creature_find and g.creature_state_set) then
-    warn_once("state_set", "this Kyubu has no creature_state_set: creatures are not moved")
-    return false, "no creature_state_set"
-  end
-  local h, why = g.creature_find(M.id(c))
-  if not h then return false, why end
-  local ok, err = g.creature_state_set(h, t)
-  if not ok then
-    warn_once("state_set:" .. tostring(err), "creature_state_set refused: " .. tostring(err))
-    return false, err
-  end
-  return true
-end
 
 -- Sets a creature's velocity (blocks per second; x east, y north, z up). Does nothing to an unstoppable creature (returns false).
 function M.launch(c, vx, vy, vz)
@@ -1190,42 +1252,48 @@ function M.throw(c, ex, ey, vz)
 end
 
 -- Plays the game's sound `id` (a case of play_sound: 0 is hit.wav) at a place in blocks: the volume falls with the distance to
--- the camera, as for the game's own sounds. A call with no symbol does nothing (logged once). Other players do not hear it:
--- the game plays it on this client only. `volume` and `pitch` are 1 when not given.
-local sound_pos = ffi.new("int64_t[3]")
+-- the camera, as for the game's own sounds. Other players do not hear it. `volume` and `pitch` are 1 when not given. Returns
+-- true, or false (logged once).
 function M.play_sound(id, x, y, z, volume, pitch)
-  if not play_sound_fn then
-    warn_once("sound", "play_sound or cube::game_controller has no symbol: no sounds")
+  local g = kyubu and kyubu.game
+  if not (g and g.sound_play_game) then return false end
+  local ok, err = g.sound_play_game(id, { pos = { units.to_units(x), units.to_units(y), units.to_units(z) },
+    volume = volume or 1.0, pitch = pitch or 1.0 })
+  if not ok then
+    warn_once("sound:" .. tostring(err), "sound_play_game refused: " .. tostring(err))
     return false
   end
-  local controller = u32(controller_at)
-  if controller == 0 then return false end
-  sound_pos[0], sound_pos[1], sound_pos[2] = units.to_units(x), units.to_units(y), units.to_units(z)
-  play_sound_fn(ffi.cast("void*", controller), nil, id, sound_pos, volume or 1.0, pitch or 1.0)
   effect_log.note_blocks("sound", x, y, z, tostring(id))
   return true
 end
 
 -- Cancels a creature's walk: its horizontal velocity and its knockback channel are zero, so it stays where it stands.
--- Gravity is left alone. Call it every step to hold a creature; the game's own walk input may write it back (not proved).
+-- Gravity is left alone. Call it every step to hold a creature; the game's own walk input may write it back.
 function M.stand_still(c)
   return set_state(c, { velocity = { x = 0, y = 0 }, knock = { x = 0, y = 0 } })
 end
 
 -- Moves a creature on the ground plan to x, y in blocks; its height and its velocity are left alone.
 function M.set_ground_position(c, x, y)
-  local pos = ffi.cast("int64_t*", c + C_POS)
-  pos[0], pos[1] = math.floor(units.to_units(x) + 0.5), math.floor(units.to_units(y) + 0.5)
+  return set_state(c, { pos = { x = math.floor(units.to_units(x) + 0.5), y = math.floor(units.to_units(y) + 0.5) } })
 end
 
--- The hit flash of the render (Creature + 0x1184, 0 to 1, eased to 0 by the World step): hitCreature sets it, applyHit does not.
-function M.flash(c, v) put_f32(c + C_FLASH, v or 1.0) end
+-- The hit flash of the render (0 to 1, eased to 0 by the World step): hitCreature sets it, applyHit does not.
+function M.flash(c, v) return monster_write(c, { op = "flash", value = v or 1.0 }) end
+
+-- Writes the stun time of a monster held by a snare.
+function M.hold_stun(c, ms) return monster_write(c, { op = "stun", value = ms }) end
+-- The slow left of creature `c`, ms, and a write of it (a snare takes a new slow back).
+function M.slowed_time(c) return member(c, "slowed_ms", 0) end
+function M.hold_slow(c, ms) return monster_write(c, { op = "slow", value = ms }) end
 
 -- The game's stealth of creature `c` (0 to 1). Above 0 the creature is drawn in render's later pass (the pale stealth look) and the
 -- combat AI's first scan finds it only nearer; the World step raises it with sneak or drains it each step (mapping/atlas/creatures.md
--- "Stealth"), so a mod that holds it writes it every step.
-function M.stealth(c) return f32(c + C_STEALTH) end
-function M.set_stealth(c, v) put_f32(c + C_STEALTH, v) end
+-- "Stealth"), so a mod that holds it writes it every step. set_stealth is for a creature this side owns.
+function M.stealth(c) return member(c, "stealth", 0) end
+function M.set_stealth(c, v) return set_state(c, { stealth = v }) end
+-- The same look on another player's creature, in this client's own copy of it: no call writes a creature this side does not own.
+function M.show_stealth(c, v) ffi.cast("float*", c + C_STEALTH)[0] = v end
 
 -- The stun left on creature `c`, ms (at or below 0: none), read by the loader; 0 when it cannot be read.
 function M.stun_time(c)
@@ -1233,11 +1301,14 @@ function M.stun_time(c)
   return s and s.stun_ms or 0
 end
 
--- The weapon creature `c` holds: its sub_type (cube::ItemData +1: 3 dagger, 4 fist, 5 longsword, ...) from the main hand
--- (equipment slot 7, which the bar, the modes and the model follow), else from the other hand; nil when neither holds a weapon.
+-- The weapon creature `c` holds: its sub_type (3 dagger, 4 fist, 5 longsword, ...) from the main hand (equipment slot 7, which
+-- the bar, the modes and the model follow), else from the other hand; nil when neither holds a weapon.
 function M.weapon(c)
-  for _, at in ipairs({ C_MAIN_HAND, C_OFF_HAND }) do
-    if u8(c + at + I_TYPE) == TYPE_WEAPON then return u8(c + at + I_SUB) end
+  local h = handle(c)
+  if not h then return nil end
+  for _, slot in ipairs({ SLOT_MAIN_HAND, SLOT_OFF_HAND }) do
+    local item = kyubu.game.creature_equipment_get(h, slot)
+    if item and item.type == TYPE_WEAPON then return item.sub_type end
   end
   return nil
 end
@@ -1293,53 +1364,6 @@ function M.install_hook()
   return true
 end
 
--- ---- the hits a client sends (Server.exe) ---------------------------------------------------------------------------------
--- cube::World::receivedHitSite passes once for each hit a client sent, before applyHit; the hit is in the list node that the loop's
--- iterator ([EBP-0x2B20]) points at, 8 bytes in (the loop's own getter, 0x52EB90, is `[ecx] + 8`). A hit starts with the attacker's
--- id and the target's, then the damage (+0x10) and the stun (+0x18) of cube::Hit. filter_received_hits(fn): fn(attacker_id,
--- target_id) returns true to drop the hit, which keeps its place in the list but hurts for 0 and stuns for 0. For a client's hit
--- on a creature that the server decides for itself (the Sniper's arrow). A shortcut (a frame offset and an owner-wide filter)
--- where a mapped hit-cut site would be cleaner.
-local RECV_ITER = 0x2B20
-local recv_filters, recv_hook = {}, nil
-local recv_dropped = 0
-
-local function on_received(ctx)
-  local node = u32(ctx.ebp - RECV_ITER)
-  if node == 0 then return end
-  local h = node + 8
-  local attacker, target = i64(h), i64(h + 8)
-  for _, fn in ipairs(recv_filters) do
-    if fn(attacker, target) then
-      local was = f32(h + 0x10)
-      put_f32(h + 0x10, 0)
-      put_i32(h + 0x18, 0)
-      recv_dropped = recv_dropped + 1
-      if kyubu and kyubu.info then
-        kyubu.info(("skills_unleashed: server: dropped a hit of creature %d on %d (%.2f damage): the server decides"):format(attacker,
-          target, was))
-      end
-      return
-    end
-  end
-end
-M._on_received = on_received                 -- for the unit test
-
-function M.filter_received_hits(fn)
-  recv_filters[#recv_filters + 1] = fn
-  if recv_hook then return true end
-  local id, err = kyubu.hook_mid("cube::World::receivedHitSite", function(ctx)
-    local ok, e = pcall(on_received, ctx)
-    if not ok then warn_once("recv:" .. tostring(e), "received-hit hook error: " .. tostring(e)) end
-  end)
-  if not id then
-    warn_once("recv", "the received-hit hook failed: " .. tostring(err))
-    return false
-  end
-  recv_hook = id
-  return true
-end
-
 function M.defer(fn) deferred[#deferred + 1] = fn end
 function M.every(fn) every_step[#every_step + 1] = fn end
 
@@ -1351,9 +1375,9 @@ end
 
 -- @module skills_unleashed.lib.effect_log (lib/effect_log.lua)
 package.preload["skills_unleashed.lib.effect_log"] = function(...)
--- skills_unleashed.lib.effect_log: one log line per effect and sound the mod starts, for tests that compare what two clients show
--- (kmap probe replay with a watcher). Off by default: the option `log_effects` (config.toml) turns it on, for instance with the
--- console command `config skills_unleashed log_effects true`. The line is
+-- skills_unleashed.lib.effect_log: one log line per effect and sound the mod starts, for tests that compare what two clients
+-- show. Off by default: the option `log_effects` (config.toml) turns it on, for instance with the console command
+-- `config skills_unleashed log_effects true`. The line is
 --   skills_unleashed: effect <kind> at <x> <y> <z>[ <extra>]
 -- with the place in blocks, one decimal. It is read on every call (effects are few), so a change takes effect at once.
 local M = {}
@@ -1514,50 +1538,46 @@ end
 
 -- @module skills_unleashed.lib.sites (lib/sites.lua)
 package.preload["skills_unleashed.lib.sites"] = function(...)
--- skills_unleashed.lib.sites: mid-function hooks into the game's hit and draw code, for abilities that mark creatures. Each is a
--- mapped site (mapping/atlas/combat.md, creatures.md; probes taunt-target and taunt-visual) that a mod reaches through a callback:
+-- skills_unleashed.lib.sites: the game's hits, creature visuals and a few mid hooks, for abilities that mark creatures.
 --
---   sites.on_hit(fn)    cube::World::hitListSite, step_output_push_hit and cube::World::hitDamageSite: fn(attacker_id, victim_id,
---                       damage, hit_addr) -> a damage, or nil to leave it (hit_addr: the cube::Hit, for its other fields).
---                       The first two are where the damage number is read from (the
---                       normal path of hitCreature copies its Hit at the list site; its special paths push it), the damage
---                       site is what the hit subtracts (the hp fell by exactly the factor in the replay); a hit is cut once,
---                       at the first of them it reaches.
---   sites.on_tint(fn)   creature_draw_site: fn(creature) -> { r, g, b } or nil. The factors multiply the colour of the creature's
---                       draw (the game's own arguments: a vec4 at the pointer [ESP+0x14]); a green creature goes dark more than red.
---   sites.on_mark(want, slot_of)   stun_mark_gate_site and stun_mark_model_site: `want(creature)` true draws the stun's mark on
---                       that creature, with the model of table slot `slot_of()` (a model of the mod's own, from kyubu.model.add)
---                       in place of the stars. A creature that is stunned really has its mark swapped too.
+--   sites.on_hit(fn)    fn(attacker_id, victim_id, damage, writable) -> a damage, or nil to leave it. From the loader's events
+--                       combat.hit (writable: the damage number and the hp follow) and combat.hit_applied (observe only: how a
+--                       joined player's hit is seen on Server.exe), and from step_output_push_hit (writable), the push of the
+--                       special paths (hit types 3 and 5, blocked and shielded hits), which raise no combat.hit. One hit can reach
+--                       a callback twice, writable first.
+--   sites.on_tint(fn)   fn(creature) -> { r, g, b } or nil. The factors multiply the colour of the creature's draw
+--                       (creature_set_tint); a green creature goes dark more than red.
+--   sites.on_mark(want, slot_of, max_scale)   `want(creature)` true draws the stun's mark on that creature with the model of table
+--                       slot `slot_of()` (a model of the mod's own, from kyubu.model.add) in place of the stars
+--                       (creature_marker_set); `max_scale` caps its size, in the game's own unit (hit box width x 0.1).
+--                       Tint and mark are asked for each creature once a World step.
 --   sites.on_walk(fn)   cube::GameController::walkLockSite, walkLockEndSite and cube::World::lockOnWalkPenaltySite: fn(player)
 --                       -> true keeps the player's full walk speed. While an ability runs (its mode time below its duration +
 --                       200 ms) the game clears the player's "full speed" bit (data.flags 0x40), which halves the walk's cap,
 --                       and sets lock-on, which cuts the cap again (to 0.5 at worst) when the walk points away from the facing
---                       (probe ability-walk-speed). A true keeps the bit the input gave and the cap whole; lock-on stays.
+--                       A true keeps the bit the input gave and the cap whole; lock-on stays.
 --   sites.on_scan(fn)   cube::CombatBehavior::targetScanSite: fn(creature) -> true keeps that creature out of the first-target
---                       scan of every monster with no target (the Ninja's true stealth; probe ninja-scan-skip).
+--                       scan of every monster with no target (the Ninja's true stealth).
 --
 -- A callback that fails is caught and logged once; the game's own code goes on. Nothing is installed until a callback is given, so
 -- a mod that does not mark creatures costs nothing. Several abilities may give callbacks: they run in the order given.
--- Server.exe: on_hit and on_scan only (its twins of hitListSite, hitDamageSite and targetScanSite; its hitDamageSite applies the
--- hits the clients send too, so a player's hit on a monster is seen there).
--- Joined clients: the hit site is reached there only for hits on the player's own copy (mapping/atlas/combat.md), so a cut of the
--- damage a monster does to the local player works, and a cut of the player's damage to monsters does not.
+-- Server.exe: on_hit and on_scan only (its twin of targetScanSite).
+-- Joined clients: combat.hit runs where the hit is computed, so the local player's hits are seen there and a monster's hits on
+-- the player are not (the server computes and cuts those).
 local ffi = require("ffi")
 local bit = require("bit")
+local combat = require("skills_unleashed.lib.combat")
 
 local M = {}
 
-local C_STUN, C_FLAGS = 0x12C, 0x124                           -- cube::CreatureData.stun_time and flags
+local C_FLAGS = 0x124                                          -- cube::CreatureData.flags
 local F_FULL_SPEED = 0x40
 local GC_PLAYER = 0x8006D0                                    -- cube::GameController: the player
 local EBP_CREATURE = 0x2B14                                   -- cube::World::update: the creature, at [EBP-0x2B14]
 local H_ATTACKER, H_VICTIM, H_DAMAGE = 0x00, 0x08, 0x10        -- cube::Hit
-local STACK_COLOUR = 0x14                                      -- [ESP+0x14]: the pointer to draw_creature's colour vec4
-local STACK_MODELS = 0x10C                                     -- [ESP+0x10C] at the mark's model site: the ModelLoader*
-local STUN_FLOOR = -3000                                       -- the mark is drawn while the stun time is above this
+local TINT_MAX = 8                                            -- creature_set_tint's limit
 
 local function u32(a) return ffi.cast("uint32_t*", a)[0] end
-local function i32(a) return ffi.cast("int32_t*", a)[0] end
 local function i64(a) return tonumber(ffi.cast("int64_t*", a)[0]) end
 
 local warned = {}
@@ -1580,71 +1600,45 @@ local function install(name, fn)
   return true
 end
 
--- ---- the hit: the list push and the damage site ----------------------------------------------------------------------------
--- hitCreature builds a cube::Hit on its stack, copies it into the step output's hit list (the damage numbers the game shows are
--- read from that copy) and then calls applyHit with the same Hit, which subtracts the damage at hitDamageSite. A cut made only at
--- the damage site changes the hp and leaves the number showing the old damage (30 shown, 4 taken).
--- The copy is made in two ways: the normal path (a monster's or a player's melee, a projectile) inserts inline, at
--- cube::World::hitListSite, with the Hit at ESP+0xC4; the special paths (hit types 3 and 5) call step_output_push_hit. The
--- hook on the push alone never runs for a monster's hit.
--- So the callbacks run at whichever of the two the hit reaches, where the copy and the Hit applyHit gets are still one object,
--- and the damage site skips a Hit already handled. A hit that reaches neither (a hit received from a server) is handled at
--- the damage site. Without the list site the number of a normal hit is not cut: the hp is right and the number is not.
+-- ---- hits ------------------------------------------------------------------------------------------------------------------
 
 local hit_listeners = {}
-local hit_installed = false
+local events_on = false
 local push_installed = false
-local list_installed = false
-local LIST_HIT = 0xC4                           -- hitListSite: the Hit is at ESP+0xC4
-local handled = nil                             -- { addr =, attacker =, victim =, damage = } of the last Hit the push passed on
 
--- Runs the callbacks on the Hit at `hit` (an address): the damage is replaced by what they return. Returns attacker, victim and
--- the damage after.
-local function run_hit_listeners(hit)
-  local attacker, victim = i64(hit + H_ATTACKER), i64(hit + H_VICTIM)
-  local damage = ffi.cast("float*", hit + H_DAMAGE)
-  local was = damage[0]
-  local now = was
+-- Runs the callbacks on one hit and returns the damage after them. `writable` false: what they return is dropped.
+local function run_hit_listeners(attacker, victim, damage, writable)
+  local now = damage
   for _, fn in ipairs(hit_listeners) do
-    local ok, out = pcall(fn, attacker, victim, now, hit)
-    if ok and type(out) == "number" then now = out
+    local ok, out = pcall(fn, attacker, victim, now, writable)
+    if ok and writable and type(out) == "number" then now = out
     elseif not ok then warn_once("hit:" .. tostring(out), "a hit callback failed: " .. tostring(out)) end
   end
-  if now ~= was then damage[0] = now end
-  return attacker, victim, damage[0]
+  return now
 end
 
-local function on_hit_site(ctx)
-  local hit = ctx.ebx
-  if hit == 0 then return end
-  local h = handled
-  if h and h.addr == hit then
-    handled = nil
-    if h.attacker == i64(hit + H_ATTACKER) and h.victim == i64(hit + H_VICTIM) and h.damage == ffi.cast("float*", hit + H_DAMAGE)[0] then
-      return                                    -- the push cut it already: the number and the hp agree
-    end
-  end
-  run_hit_listeners(hit)
+local function on_combat_hit(ev)
+  local was = ev.damage
+  local now = run_hit_listeners(ev.attacker_id, ev.target_id, was, true)
+  if now ~= was then ev.damage = now end
 end
-M._on_hit_site = on_hit_site                    -- for the unit test
 
--- The mid hook of cube::World::hitListSite: the normal path's Hit is on the stack at ESP+0xC4.
-local function on_list_site(ctx)
-  local addr = ctx.esp + LIST_HIT
-  local ok, attacker, victim, damage = pcall(run_hit_listeners, addr)
-  if ok then handled = { addr = addr, attacker = attacker, victim = victim, damage = damage }
-  else warn_once("list:" .. tostring(attacker), "the hit list site failed: " .. tostring(attacker)) end
+local function on_combat_applied(ev)
+  run_hit_listeners(ev.attacker_id, ev.target_id, ev.damage, false)
 end
-M._on_list_site = on_list_site                  -- for the unit test
 
--- The hook of step_output_push_hit(this, const cube::Hit*), thiscall.
+-- The hook of step_output_push_hit(this, const cube::Hit*), thiscall: the damage is cut in the Hit before the game copies it.
 local function on_push(next, this, hit)
   if hit ~= nil then
     local addr = tonumber(ffi.cast("uint32_t", hit))
     if addr ~= 0 then
-      local ok, attacker, victim, damage = pcall(run_hit_listeners, addr)
-      if ok then handled = { addr = addr, attacker = attacker, victim = victim, damage = damage }
-      else warn_once("push:" .. tostring(attacker), "the hit push failed: " .. tostring(attacker)) end
+      local ok, e = pcall(function()
+        local damage = ffi.cast("float*", addr + H_DAMAGE)
+        local was = damage[0]
+        local now = run_hit_listeners(i64(addr + H_ATTACKER), i64(addr + H_VICTIM), was, true)
+        if now ~= was then damage[0] = now end
+      end)
+      if not ok then warn_once("push:" .. tostring(e), "the hit push failed: " .. tostring(e)) end
     end
   end
   return next(this, hit)
@@ -1653,103 +1647,109 @@ M._on_push = on_push                            -- for the unit test
 
 function M.on_hit(fn)
   hit_listeners[#hit_listeners + 1] = fn
-  if not hit_installed then hit_installed = install("cube::World::hitDamageSite", on_hit_site) end
-  if not list_installed then list_installed = install("cube::World::hitListSite", on_list_site) end
+  if not events_on then
+    -- "both": single-player raises these on the server side, and the client script listens there too
+    events_on = kyubu.on("combat.hit", on_combat_hit, 0, "both") ~= nil
+    if events_on then kyubu.on("combat.hit_applied", on_combat_applied, 0, "both")
+    else warn_once("events", "combat.hit is not available: hits are not seen") end
+  end
   if not push_installed and kyubu.symbol("step_output_push_hit") then
     local id, err = kyubu.hook("step_output_push_hit", "void(__thiscall*)(void*, void*)", on_push)
     if id then push_installed = true
-    else warn_once("push-install", "step_output_push_hit: the hook failed (" .. tostring(err) .. "): damage numbers show the uncut damage") end
+    else warn_once("push-install", "step_output_push_hit: the hook failed (" .. tostring(err) .. "): blocked hits are not cut") end
   elseif not push_installed and not (kyubu.host and kyubu.host().host == "server") then   -- Server.exe shows no number
-    warn_once("push-symbol", "step_output_push_hit has no symbol: the damage numbers show the uncut damage")
+    warn_once("push-symbol", "step_output_push_hit has no symbol: blocked hits are not cut")
   end
-  return hit_installed
+  return events_on
 end
 
--- ---- the draw site -----------------------------------------------------------------------------------------------------
+-- ---- tint and mark ---------------------------------------------------------------------------------------------------------
 
 local tint_listeners = {}
-local tint_installed = false
+local mark_wants = {}                           -- { want = fn, slot_of = fn, max_scale = n } in the order given
+local looks = {}                                -- id -> { at (address), tint = "r g b", mark = slot, seen }
+local looks_world = nil
+local looks_on = false
+local round = 0
 
-local function on_tint_site(ctx)
-  local creature = ctx.esi
-  if creature == 0 then return end
-  local colour = nil
+local function tint_of(c)
+  local r, g, b = 1, 1, 1
+  local any = false
   for _, fn in ipairs(tint_listeners) do
-    local ok, f = pcall(fn, creature)
-    if ok and type(f) == "table" then
-      colour = colour or ffi.cast("float*", u32(ctx.esp + STACK_COLOUR))
-      colour[0], colour[1], colour[2] = colour[0] * f[1], colour[1] * f[2], colour[2] * f[3]
-    elseif not ok then
-      warn_once("tint:" .. tostring(f), "a tint callback failed: " .. tostring(f))
-    end
+    local ok, f = pcall(fn, c)
+    if ok and type(f) == "table" then r, g, b, any = r * f[1], g * f[2], b * f[3], true
+    elseif not ok then warn_once("tint:" .. tostring(f), "a tint callback failed: " .. tostring(f)) end
   end
-end
-M._on_tint_site = on_tint_site                  -- for the unit test
-
-function M.on_tint(fn)
-  tint_listeners[#tint_listeners + 1] = fn
-  if not tint_installed then tint_installed = install("creature_draw_site", on_tint_site) end
-  return tint_installed
+  if not any then return nil end
+  return { math.min(r, TINT_MAX), math.min(g, TINT_MAX), math.min(b, TINT_MAX) }
 end
 
--- ---- the stun's mark ---------------------------------------------------------------------------------------------------
-
-local mark_wants = {}                           -- { want = fn, slot_of = fn } in the order given
-local mark_installed = false
-local get_model = nil                           -- ModelLoader::get(this, slot) -> Model*, thiscall
-local faked, saved_stun = 0, 0                  -- the creature whose stun time is 1 for this draw, and what it held
-
-local function wanted(creature)
+local function mark_of(c)
   for _, w in ipairs(mark_wants) do
-    local ok, yes = pcall(w.want, creature)
-    if ok and yes then return w end
+    local ok, yes = pcall(w.want, c)
+    if ok and yes then
+      local sok, slot = pcall(w.slot_of)
+      if sok and type(slot) == "number" then return slot, w.max_scale or 0 end
+      return nil
+    end
   end
   return nil
 end
 
-local function on_gate_site(ctx)
-  local c = ctx.esi
-  if c == 0 or i32(c + C_STUN) > STUN_FLOOR then return end     -- the game draws its own mark here: the model site swaps it
-  if not wanted(c) then return end
-  faked, saved_stun = c, i32(c + C_STUN)
-  ffi.cast("int32_t*", c + C_STUN)[0] = 1
+-- Makes one visual call on creature `id`. Returns true when it was taken.
+local function visual(call, id, ...)
+  local g = kyubu.game
+  local h = g.creature_find(id)
+  if not h then return false end
+  local ok, err = g[call](h, ...)
+  if not ok then warn_once(call .. ":" .. tostring(err), call .. " was refused: " .. tostring(err)) end
+  return ok and true or false
 end
-M._on_gate_site = on_gate_site                  -- for the unit test
 
-local function on_model_site(ctx)
-  local c = ctx.esi
-  if faked ~= 0 then
-    ffi.cast("int32_t*", faked + C_STUN)[0] = saved_stun
-    faked = 0
+-- One World step: each creature's tint and mark are worked out and given to the loader when they changed.
+local function refresh(step)
+  if step.world ~= looks_world then looks, looks_world = {}, step.world end   -- the loader drops them with the World
+  round = round + 1
+  combat.each_creature(step.world, function(c)
+    local tint = tint_of(c)
+    local slot, max_scale = mark_of(c)
+    local id = combat.id(c)
+    local l = looks[id]
+    if l and l.at ~= c then l = nil end           -- another creature under the same id: the loader dropped the old one's
+    if not l then
+      if not tint and not slot then looks[id] = nil return end
+      l = { at = c }
+      looks[id] = l
+    end
+    l.seen = round
+    local key = tint and table.concat(tint, " ") or nil
+    if key ~= l.tint and visual("creature_set_tint", id, tint) then l.tint = key end
+    if slot ~= l.mark and visual("creature_marker_set", id, slot, max_scale) then l.mark = slot end
+    if not l.tint and not l.mark and not tint and not slot then looks[id] = nil end
+  end)
+  for id, l in pairs(looks) do
+    if l.seen ~= round then looks[id] = nil end   -- gone from this World
   end
-  if c == 0 or not get_model then return end
-  local w = wanted(c)
-  if not w then return end
-  local models = u32(ctx.esp + STACK_MODELS)
-  if models == 0 then return end
-  local ok, slot = pcall(w.slot_of)
-  if not ok or type(slot) ~= "number" then return end
-  local m = get_model(ffi.cast("void*", models), nil, slot)
-  if m ~= nil then ctx.eax = tonumber(ffi.cast("uint32_t", m)) end
 end
-M._on_model_site = on_model_site                -- for the unit test
+M._refresh = refresh                            -- for the unit test
 
--- `want(creature_addr)` -> true to draw the bolts there; `slot_of()` -> the model's table slot (read at each draw: the slot
--- is known only after the game is ready).
-function M.on_mark(want, slot_of)
-  mark_wants[#mark_wants + 1] = { want = want, slot_of = slot_of }
-  if mark_installed then return true end
-  local a = kyubu.symbol("ModelLoader::get")
-  if not a then
-    warn_once("get", "ModelLoader::get has no symbol: no mark")
-    return false
+local function start_looks()
+  if kyubu.side == "server" then return false end   -- Server.exe draws nothing
+  if not looks_on then
+    looks_on = true
+    combat.every(refresh)
   end
-  get_model = ffi.cast("void*(__fastcall*)(void*, void*, int32_t)", a)
-  -- the model site first: the gate fakes a stun that only the model site puts back, so the gate goes in only when that is there
-  local model = install("stun_mark_model_site", on_model_site)
-  local gate = model and install("stun_mark_gate_site", on_gate_site)
-  mark_installed = gate and true or false
-  return mark_installed
+  return true
+end
+
+function M.on_tint(fn)
+  tint_listeners[#tint_listeners + 1] = fn
+  return start_looks()
+end
+
+function M.on_mark(want, slot_of, max_scale)
+  mark_wants[#mark_wants + 1] = { want = want, slot_of = slot_of, max_scale = max_scale }
+  return start_looks()
 end
 
 -- ---- the walk while an ability runs ----------------------------------------------------------------------------------------
@@ -1813,7 +1813,7 @@ end
 -- ---- the AI's first-target scan ------------------------------------------------------------------------------------------
 -- A monster with no target scans every creature for the nearest enemy in range (cube::CombatBehavior::update). At
 -- cube::CombatBehavior::targetScanSite EBX is the candidate and XMM2 its squared distance; a huge XMM2 puts it out of range, so
--- the scan never picks it (probe ninja-scan-skip: every pass with the player skipped, five slimes with no target for 15 s).
+-- the scan never picks it.
 -- It does not make a monster drop a target it has: that is its threat map (combat.set_threat).
 
 local FAR = 1.0e30
@@ -1852,11 +1852,11 @@ package.preload["skills_unleashed.lib.snare"] = function(...)
 --   * is rooted: the loader's KY_CREATURE_ROOTED flag (creature_set_flags). At the World's
 --     AI tick its behaviour is not run and its mode is held at none; at its move step it does not walk and is not knocked back,
 --     but may fall. The behaviour stays in place, so the creature goes on as before once the flag is cleared;
---   * keeps one pose: its draw record (Creature+0x1498, EDI at draw_creature_join_site) is saved at its first draw and its words
---     +0x10 to +0x4EC are written back at every later draw (client only);
---   * cannot be stunned: its stun timer is held under the mark's floor (-3000), and a hit on it has its stun, slow and push taken
---     out (cube::Hit +0x18, +0x1C, +0x38), so it still takes the damage (the hit hook is the client's);
---   * is drawn whitish: its draw colour times `tint` (overbright, as the probe's white_level 3; client only).
+--   * keeps one pose: creature_pose_freeze from the first World step that holds it until the snare ends (client only);
+--   * cannot be stunned or slowed: its stun timer is held under the mark's floor (-3000), a slow given during the snare is
+--     taken back at the next step, and a hit on it that this game computes (combat.hit) gives no stun, so it still takes the
+--     damage. The flag keeps the knockback out;
+--   * is drawn whitish: its draw colour times `tint` (overbright; client only).
 -- After a snare it cannot be snared again for `immune_ms`. The clock is the World steps' own (ms), so a pause stops it.
 -- Who roots: the side that owns the creature. On Server.exe lib/snare runs in the server VM and sets the flag itself. In
 -- single-player it runs in the client VM, which owns only the local player (KY_E_SIDE for a monster), so it sends
@@ -1876,21 +1876,17 @@ local M = {}
 
 M.CHANNEL = "skills_unleashed:snare"
 
-local C_ID, C_STUN = 0x08, 0x12C
-local REC_FIRST, REC_LAST = 0x10, 0x4F0         -- the draw record's words that are frozen
-local H_STUN, H_SLOW, H_DIR = 0x18, 0x1C, 0x38  -- cube::Hit: stun ms, slow ms, the push direction (3 floats)
+local C_ID, C_STUN = 0x08, 0x12C                -- for the mark's gate hook, which has a creature's address
 local STUN_FLOOR, STUN_HELD = -3000, -4000      -- the mark is drawn above the floor; a snared creature is held below it
 
-local function u32(a) return ffi.cast("uint32_t*", a)[0] end
-local function i32(a) return ffi.cast("int32_t*", a)[0] end
 local function i64(a) return tonumber(ffi.cast("int64_t*", a)[0]) end
-local function put_f32(a, v) ffi.cast("float*", a)[0] = v end
 local function put_i32(a, v) ffi.cast("int32_t*", a)[0] = v end
 
 local cfg = { immune_ms = 10000, tint = { 3, 3, 3 } }
-local snared = {}                               -- id -> { ends (clock ms, nil: until released), released, snap }
+local snared = {}                               -- id -> { ends (clock ms, nil: until released), released, slow }
 local immune = {}                               -- id -> the clock until which it cannot be snared
-local shown = {}                                -- a joined client: id -> { by, snap }, the server's snares as its events said
+local shown = {}                                -- a joined client: id -> { by }, the server's snares as its events said
+local frozen = {}                               -- id -> true: its pose is held
 local clock = 0
 local world_of = nil                            -- the World the tables belong to: a new World starts empty
 local installed = false
@@ -2021,10 +2017,36 @@ function M.release(id)
   if s then s.released = true end
 end
 
--- One step of holding: called for each snared creature every World step. The flag holds it in place and keeps its AI from acting;
--- the stun is held here, under the mark's floor.
-function M.hold(c, _)
-  if i32(c + C_STUN) > STUN_FLOOR then put_i32(c + C_STUN, STUN_HELD) end
+-- One step of holding: called for each snared creature every World step, `s` its entry. The flag holds it in place and keeps its
+-- AI from acting; the stun is held here, under the mark's floor, and a slow that grew since the last step is taken back.
+function M.hold(c, s)
+  if combat.stun_time(c) > STUN_FLOOR then combat.hold_stun(c, STUN_HELD) end
+  if not s then return end
+  local slow = math.max(0, combat.slowed_time(c))
+  if s.slow and slow > s.slow then combat.hold_slow(c, s.slow)
+  else s.slow = slow end
+end
+
+-- The pose of every snared or shown creature is held, and let go when its snare is over (client only).
+local function freeze_poses()
+  if kyubu.side == "server" then return end
+  local g = kyubu.game
+  if not (g and g.creature_find and g.creature_pose_freeze) then return end
+  local function set(id, on)
+    local h = g.creature_find(id)
+    if not h then return not on end              -- a gone creature's pose went with it
+    local ok, err = g.creature_pose_freeze(h, on)
+    if not ok then warn_once("freeze:" .. tostring(err), "creature_pose_freeze was refused: " .. tostring(err)) end
+    return ok
+  end
+  for id in pairs(frozen) do
+    if not snared[id] and not shown[id] and set(id, false) then frozen[id] = nil end
+  end
+  for _, t in ipairs({ snared, shown }) do
+    for id in pairs(t) do
+      if not frozen[id] and set(id, true) then frozen[id] = true end
+    end
+  end
 end
 
 local function finish(id, why, c)
@@ -2066,8 +2088,8 @@ M._on_shown_on, M._on_shown_off = on_shown_on, on_shown_off   -- for the unit te
 -- The World step (combat.every): the clock runs, every snared creature is held, a snare whose time is up ends.
 function M.step(step)
   if step.world ~= world_of then
-    snared, immune, clock, world_of = {}, {}, 0, step.world   -- shown snares go at world_exit: their events may come first
-  end
+    snared, immune, clock, world_of, frozen = {}, {}, 0, step.world, {}   -- shown snares go at world_exit: their events
+  end                                                                      -- may come first
   clock = clock + step.dt
   if next(shown) ~= nil then                     -- a shown creature that left this client's World is dropped
     local here = {}
@@ -2076,7 +2098,7 @@ function M.step(step)
       if not here[id] then shown_end(id, "gone") end
     end
   end
-  if next(snared) == nil then return end
+  if next(snared) == nil then return freeze_poses() end
   local found = {}
   combat.each_creature(step.world, function(c)
     local id = combat.id(c)
@@ -2090,29 +2112,10 @@ function M.step(step)
     elseif s.ends and clock >= s.ends then finish(id, "time", c)
     else M.hold(c, s) end
   end
+  freeze_poses()
 end
 
--- ---- the game's draw and hit code ----------------------------------------------------------------------------------------
-
--- draw_creature_join_site: EDI is the draw record of the creature drawn; its first word the creature.
-local function on_join(ctx)
-  local rec = ctx.edi
-  if rec == 0 then return end
-  local c = u32(rec)
-  if c == 0 then return end
-  local id = i64(c + C_ID)
-  local s = snared[id] or shown[id]
-  if not s then return end
-  local w = ffi.cast("uint32_t*", rec)
-  local a, b = REC_FIRST / 4, REC_LAST / 4 - 1
-  if not s.snap then
-    s.snap = {}
-    for i = a, b do s.snap[i] = w[i] end
-  else
-    for i = a, b do w[i] = s.snap[i] end
-  end
-end
-M._on_join = on_join                            -- for the unit test
+-- ---- the game's draw code and hits ---------------------------------------------------------------------------------------
 
 -- stun_mark_gate_site: ESI the creature. A stun given since the last step would show the mark: put it under the floor now.
 local function on_gate(ctx)
@@ -2121,11 +2124,9 @@ local function on_gate(ctx)
 end
 M._on_gate = on_gate
 
-local function on_hit(_, victim, _, hit)
-  if not hit or not snared[victim] then return nil end
-  put_i32(hit + H_STUN, 0); put_i32(hit + H_SLOW, 0)
-  put_f32(hit + H_DIR, 0); put_f32(hit + H_DIR + 4, 0); put_f32(hit + H_DIR + 8, 0)
-  return nil
+-- combat.hit: a hit on a snared creature gives it no stun.
+local function on_hit(ev)
+  if snared[ev.target_id] then ev.stun_ms = 0 end
 end
 M._on_hit = on_hit
 
@@ -2143,9 +2144,8 @@ function M.install()
   if installed then return end
   installed = true
   combat.every(M.step)
-  hook("draw_creature_join_site", on_join)
   hook("stun_mark_gate_site", on_gate)
-  sites.on_hit(on_hit)
+  kyubu.on("combat.hit", on_hit, 0, "both")     -- single-player raises it on the server side
   if kyubu.side ~= "server" then
     world_events.on("snare_on", on_shown_on)
     world_events.on("snare_off", on_shown_off)
@@ -2519,6 +2519,7 @@ local combat = require("skills_unleashed.lib.combat")
 local link = require("skills_unleashed.lib.link")
 local units = require("skills_unleashed.lib.units")
 local logic = require("skills_unleashed.logic.berserker")
+local effect_log = require("skills_unleashed.lib.effect_log")
 
 local M = {}
 
@@ -2630,6 +2631,10 @@ local function tick(step)
       local seen = { present = c ~= nil, alive = c ~= nil and combat.is_alive(c), grounded = c ~= nil and combat.landed(c) }
       if c then mark.x, mark.y, mark.z = combat.position(c) end
       local verdict = logic.fly(block, mark, step.dt, seen)
+      if effect_log.enabled() then
+        kyubu.info(("skills_unleashed: server: berserker: flight age %d dt %.1f z %.3f vz %.1f grounded %s left %s -> %s"):format(
+          mark.age_ms, step.dt, mark.z, mark.vz, tostring(seen.grounded), tostring(mark.left_ground), verdict))
+      end
       if verdict == "fly" then
         if not mark.no_stun then combat.keep_stunned(c, block.air_stun_ms) end
         throw(c, mark.vx, mark.vy, mark.vz)
@@ -2783,8 +2788,8 @@ local function hurt(step, entry)
   local list = logic.targets(block, entry.c, combat.enemies(step.world, owner))
   for _, e in ipairs(list) do
     if entry.c.hits == 0 then
-      kyubu.info(("skills_unleashed: server: fire_mage: the first tick on creature %d: %.1f damage, its resistance %.1f added")
-        :format(e.id, entry.damage, combat.protection(e.addr, true)))
+      kyubu.info(("skills_unleashed: server: fire_mage: the first tick on creature %d: %.1f damage, past its resistance")
+        :format(e.id, entry.damage))
     end
     combat.hit_through(entry.owner, e.addr, entry.damage, 0, true)   -- as the client: resistance would take a tick whole
     entry.c.hits = entry.c.hits + 1
@@ -2965,9 +2970,9 @@ package.preload["skills_unleashed.server.guardian"] = function(...)
 -- server's pick (logic.pick_target from the event's `from` and `aim`, on the server's monsters and its own immunities).
 --
 -- The taunt is the server's: every World step the taunter's id is written with threat_value into the monster's threat map; at its end
--- the map gets back what it held. A taunted monster's hits on its taunter are cut at Server.exe's hitListSite twin (lib/sites on_hit),
+-- the map gets back what it held. A taunted monster's hits on its taunter are cut at combat.hit (lib/sites on_hit),
 -- before the hit goes into the step output, so the hit packet the joined client applies carries the cut damage: the client does not
--- cut again. A hit between the two, either way, is an engagement (the players' hits reach the server's hitDamageSite).
+-- cut again. A hit between the two, either way, is an engagement (the players' hits reach the server's combat.hit_applied).
 -- The start and the end are told to every joined client on skills_unleashed:world (lib/world_events): `taunt_on { target, by,
 -- ms }`, `taunt_off { target, by, why }`; caster and bystanders draw the tint and the bolts from them.
 --
@@ -3045,8 +3050,9 @@ local function tick(step)
 end
 
 -- lib/sites on_hit: an engagement keeps the taunt; a taunted monster's hit on its taunter is cut.
-local function on_hit(attacker, victim, damage)
+local function on_hit(attacker, victim, damage, writable)
   logic.on_hit(state, attacker, victim)
+  if writable == false then return nil end
   local cut, was = logic.scale_damage(block, state, attacker, victim, damage)
   if not was then return nil end
   kyubu.info(("skills_unleashed: server: guardian: a hit of creature %d on player %d was cut, %.2f to %.2f"):format(attacker,
@@ -3169,16 +3175,15 @@ package.preload["skills_unleashed.server.main"] = function(...)
 --
 -- The server defines EVERY ability of the mod, in the client's order (logic/roster.lua), with the client's duration, cost, rank limit
 -- and cooldown: the loader numbers an ability by its place in the registry and the server looks a player's mode number up in its own
--- registry (replay server-berserker-0720: a server with one ability found nothing for the client's number). An ability that has no
--- server module yet (src/server/<spec>.lua) is defined as a stub, which runs no code; moving an ability is writing its module and
--- adding its name to MODULES.
+-- registry. An ability with no server module (src/server/<spec>.lua, named in MODULES) is defined as a stub, which runs no
+-- code.
 local PREFIX = "skills_unleashed"
 local roster = require(PREFIX .. ".logic.roster")
 local tuning = require(PREFIX .. ".lib.tuning")
 local snare = require(PREFIX .. ".lib.snare")
+local combat = require(PREFIX .. ".lib.combat")
 
--- The specializations that have a server module, in the order they were moved (Berserker, Fire Mage, Water Mage, Scout, Sniper,
--- Assassin, Ninja, Guardian).
+-- The specializations that have a server module.
 local MODULES = { berserker = true, fire_mage = true, water_mage = true, scout = true, sniper = true, assassin = true, ninja = true,
   guardian = true }
 
@@ -3202,6 +3207,8 @@ end
 local function register()
   -- Single-player's client VM roots a snared monster through this side (lib/snare); on Server.exe the handler refuses joined players.
   snare.serve()
+  -- ... and writes a monster's threat, hit flash and held stun through this side (lib/combat).
+  combat.serve()
   -- Single-player's client VM sends the Berserker's strike to this side (server/berserker.lua): only this VM may move a monster.
   local bok, berserker = pcall(require, PREFIX .. ".server.berserker")
   if bok then berserker.serve() else kyubu.warn(PREFIX .. ": server: berserker: " .. tostring(berserker)) end
@@ -3248,10 +3255,10 @@ package.preload["skills_unleashed.server.ninja"] = function(...)
 -- each monster that holds an entry for the player (never one without: the game would then give every monster an entry), the player
 -- is kept out of the monsters' first-target scan (lib/sites on_scan, cube::CombatBehavior::targetScanSite of Server.exe) and the
 -- server's copy of the player has its stealth held full. It ends when its time runs out or at once when the player deals damage
--- (lib/sites on_hit: Server.exe applies every hit a client sends at its hitDamageSite); then the entries it held are erased
+-- (lib/sites on_hit: Server.exe raises combat.hit_applied for every hit a client sends); then the entries it held are erased
 -- (creature_map_erase), so the monsters must find the player again. The start and the end are told to every joined client on
 -- skills_unleashed:world (lib/world_events): `stealth_on { owner, ms }`, `stealth_off { owner, why }`; the caster's client ends
--- its own stealth look on a `revealed` (a joined client does not see its own hits on monsters at its hit sites). For bystanders the
+-- its own stealth look on a `revealed` (a joined client leaves its own hits to the server). For bystanders the
 -- server also tells `bomb { owner, from, view }` when it takes a bomb and `burst { owner, x, y, z }` where it burst; another client
 -- draws the bomb, the burst and the stealth look on the thrower from these four events (abilities/ninja.lua).
 --
@@ -3809,8 +3816,8 @@ package.preload["skills_unleashed.server.sniper"] = function(...)
 --
 -- The bow is in the hand when the server's copy of the player holds the marked bow (the client's swap at the clip's `catch`, sent with
 -- the player's equipment), not after a copied clip time. The held time is the server's own clock, hold_ms and shot_late_ms.
--- Not seen in play: the caster sees no damage number of its own arrow (the game's hit names the caster as attacker, and a client skips
--- those); the game's step also gives the shooter mana for an unpowered arrow, on the server's copy, which the client's next update
+-- The caster sees no damage number of its own arrow (the game's hit names the caster as attacker, and a client skips those).
+-- The game's step also gives the shooter mana for an unpowered arrow, on the server's copy, which the client's next update
 -- overwrites.
 local ffi = require("ffi")
 local tuning = require("skills_unleashed.lib.tuning")

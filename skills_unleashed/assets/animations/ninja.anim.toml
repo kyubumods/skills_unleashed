@@ -176,7 +176,7 @@ keys = [
   { t = 0.9509, v = [30, 0, 0], ease = "smooth" },
 ]
 
-# The takeoff: the script launches the player up (and through `lib`, the game's own jump if it is on the ground).
+# The takeoff: the script launches the player up.
 [[marker]]
 t = 0.3686
 name = "jump"

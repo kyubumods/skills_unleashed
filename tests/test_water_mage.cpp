@@ -207,6 +207,7 @@ fx.chains_cancel = function(id) chains_cancelled[id] = true; return true end
 function big(id, x, y, z, height)
   local b = ffi.new("uint8_t[?]", 0x1600); keep[#keep + 1] = b
   local a = tonumber(ffi.cast("uint32_t", ffi.cast("void*", b)))
+  kyubu.game.grown(a, 0x1600)
   ffi.cast("int64_t*", a + O.id)[0] = id
   ffi.cast("int64_t*", a + O.pos)[0] = x * 65536
   ffi.cast("int64_t*", a + O.pos + 8)[0] = y * 65536
@@ -368,6 +369,7 @@ TEST_CASE("water mage ability: a joined client sees the ring and nothing is snar
       chains_in_joined = next(chains_made) ~= nil
       -- back in a World of one's own: snared, then the World is left
       step.world = w
+      fake_host.mode = "local"
       water._cast(step)
       run(40)
       have = snare.is_snared(20)
@@ -449,7 +451,6 @@ TEST_CASE("water mage ability: a creature already snared (by a trap) is passed o
 }
 
 TEST_CASE("water mage ability: a bystander sees another player's ring leave their feet at their cast, hears it quieter, and snares nothing") {
-    // covers: the watch callbacks; the 2026-11-09 two-PC play: the bystander saw no wave
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kCast);

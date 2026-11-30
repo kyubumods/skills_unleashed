@@ -14,6 +14,7 @@ local combat = require("skills_unleashed.lib.combat")
 local link = require("skills_unleashed.lib.link")
 local units = require("skills_unleashed.lib.units")
 local logic = require("skills_unleashed.logic.berserker")
+local effect_log = require("skills_unleashed.lib.effect_log")
 
 local M = {}
 
@@ -125,6 +126,10 @@ local function tick(step)
       local seen = { present = c ~= nil, alive = c ~= nil and combat.is_alive(c), grounded = c ~= nil and combat.landed(c) }
       if c then mark.x, mark.y, mark.z = combat.position(c) end
       local verdict = logic.fly(block, mark, step.dt, seen)
+      if effect_log.enabled() then
+        kyubu.info(("skills_unleashed: server: berserker: flight age %d dt %.1f z %.3f vz %.1f grounded %s left %s -> %s"):format(
+          mark.age_ms, step.dt, mark.z, mark.vz, tostring(seen.grounded), tostring(mark.left_ground), verdict))
+      end
       if verdict == "fly" then
         if not mark.no_stun then combat.keep_stunned(c, block.air_stun_ms) end
         throw(c, mark.vx, mark.vy, mark.vz)

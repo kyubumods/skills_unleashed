@@ -1,7 +1,7 @@
--- check_definition(def, expect) -> list of problems (empty when the definition is as the design wants).
+-- check_definition(def, expect) -> list of problems (empty when the definition is complete).
 -- `def` is the table an ability gave to kyubu.ability.define; `expect` = { class =, spec =, id = }.
--- The checks are design D6's "definition unit test": the claim, an icon file that exists, a clip file that exists, and the
--- ranges the loader enforces. The clip's contents are checked by tools/kanim (task n.5 of the ability's group), not here.
+-- The checks: the claim, an icon file that exists, a clip file that exists, and the ranges the loader enforces. The clip's
+-- contents are checked by tools/kanim, not here.
 local tuning = require("skills_unleashed.lib.tuning")
 
 local function exists(path)
@@ -41,7 +41,7 @@ function check_definition(def, expect)
       bad("anim clip " .. clip .. " is not in assets/animations/")
     end
   else
-    bad("no anim: every ability has a clip (design D10)")
+    bad("no anim: every ability has a clip")
   end
 
   if type(def.duration_ms) ~= "number" or def.duration_ms < 1 or def.duration_ms > 60000 then bad("duration_ms out of 1 to 60000") end

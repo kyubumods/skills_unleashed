@@ -9,7 +9,7 @@
 -- A bomb is a table: x, y, z (blocks), vx, vy, vz (blocks a second), t (ms in flight).
 -- True stealth is a table in the state: left (ms), until it runs out or the player deals damage. While it lasts the script writes,
 -- every World step, the threat `drop_threat` for the player on every enemy, keeps the player out of the AI's first-target scan and
--- holds the game's stealth at `stealth_hold` (probe ninja-scan-skip: one threat write alone does not hold).
+-- holds the game's stealth at `stealth_hold` (one threat write alone does not hold).
 local tuning = require("skills_unleashed.lib.tuning")
 local units = require("skills_unleashed.lib.units")
 
@@ -275,7 +275,7 @@ function M.stealth_step(state, dt_ms)
   return nil
 end
 
--- A hit seen at the game's hit sites while true stealth is on: one the player deals ends it (M.END_REVEALED); one the player takes,
+-- A hit seen (lib/sites on_hit) while true stealth is on: one the player deals ends it (M.END_REVEALED); one the player takes,
 -- or one between others, does not. A hit with no damage (a miss) does not count. Returns the end, or nil.
 function M.stealth_on_hit(state, player_id, attacker_id, victim_id, damage)
   if not state.stealth then return nil end

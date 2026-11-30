@@ -3,11 +3,11 @@
 --   * is rooted: the loader's KY_CREATURE_ROOTED flag (creature_set_flags). At the World's
 --     AI tick its behaviour is not run and its mode is held at none; at its move step it does not walk and is not knocked back,
 --     but may fall. The behaviour stays in place, so the creature goes on as before once the flag is cleared;
---   * keeps one pose: its draw record (Creature+0x1498, EDI at draw_creature_join_site) is saved at its first draw and its words
---     +0x10 to +0x4EC are written back at every later draw (client only);
---   * cannot be stunned: its stun timer is held under the mark's floor (-3000), and a hit on it has its stun, slow and push taken
---     out (cube::Hit +0x18, +0x1C, +0x38), so it still takes the damage (the hit hook is the client's);
---   * is drawn whitish: its draw colour times `tint` (overbright, as the probe's white_level 3; client only).
+--   * keeps one pose: creature_pose_freeze from the first World step that holds it until the snare ends (client only);
+--   * cannot be stunned or slowed: its stun timer is held under the mark's floor (-3000), a slow given during the snare is
+--     taken back at the next step, and a hit on it that this game computes (combat.hit) gives no stun, so it still takes the
+--     damage. The flag keeps the knockback out;
+--   * is drawn whitish: its draw colour times `tint` (overbright; client only).
 -- After a snare it cannot be snared again for `immune_ms`. The clock is the World steps' own (ms), so a pause stops it.
 -- Who roots: the side that owns the creature. On Server.exe lib/snare runs in the server VM and sets the flag itself. In
 -- single-player it runs in the client VM, which owns only the local player (KY_E_SIDE for a monster), so it sends
@@ -27,21 +27,17 @@ local M = {}
 
 M.CHANNEL = "skills_unleashed:snare"
 
-local C_ID, C_STUN = 0x08, 0x12C
-local REC_FIRST, REC_LAST = 0x10, 0x4F0         -- the draw record's words that are frozen
-local H_STUN, H_SLOW, H_DIR = 0x18, 0x1C, 0x38  -- cube::Hit: stun ms, slow ms, the push direction (3 floats)
+local C_ID, C_STUN = 0x08, 0x12C                -- for the mark's gate hook, which has a creature's address
 local STUN_FLOOR, STUN_HELD = -3000, -4000      -- the mark is drawn above the floor; a snared creature is held below it
 
-local function u32(a) return ffi.cast("uint32_t*", a)[0] end
-local function i32(a) return ffi.cast("int32_t*", a)[0] end
 local function i64(a) return tonumber(ffi.cast("int64_t*", a)[0]) end
-local function put_f32(a, v) ffi.cast("float*", a)[0] = v end
 local function put_i32(a, v) ffi.cast("int32_t*", a)[0] = v end
 
 local cfg = { immune_ms = 10000, tint = { 3, 3, 3 } }
-local snared = {}                               -- id -> { ends (clock ms, nil: until released), released, snap }
+local snared = {}                               -- id -> { ends (clock ms, nil: until released), released, slow }
 local immune = {}                               -- id -> the clock until which it cannot be snared
-local shown = {}                                -- a joined client: id -> { by, snap }, the server's snares as its events said
+local shown = {}                                -- a joined client: id -> { by }, the server's snares as its events said
+local frozen = {}                               -- id -> true: its pose is held
 local clock = 0
 local world_of = nil                            -- the World the tables belong to: a new World starts empty
 local installed = false
@@ -172,10 +168,36 @@ function M.release(id)
   if s then s.released = true end
 end
 
--- One step of holding: called for each snared creature every World step. The flag holds it in place and keeps its AI from acting;
--- the stun is held here, under the mark's floor.
-function M.hold(c, _)
-  if i32(c + C_STUN) > STUN_FLOOR then put_i32(c + C_STUN, STUN_HELD) end
+-- One step of holding: called for each snared creature every World step, `s` its entry. The flag holds it in place and keeps its
+-- AI from acting; the stun is held here, under the mark's floor, and a slow that grew since the last step is taken back.
+function M.hold(c, s)
+  if combat.stun_time(c) > STUN_FLOOR then combat.hold_stun(c, STUN_HELD) end
+  if not s then return end
+  local slow = math.max(0, combat.slowed_time(c))
+  if s.slow and slow > s.slow then combat.hold_slow(c, s.slow)
+  else s.slow = slow end
+end
+
+-- The pose of every snared or shown creature is held, and let go when its snare is over (client only).
+local function freeze_poses()
+  if kyubu.side == "server" then return end
+  local g = kyubu.game
+  if not (g and g.creature_find and g.creature_pose_freeze) then return end
+  local function set(id, on)
+    local h = g.creature_find(id)
+    if not h then return not on end              -- a gone creature's pose went with it
+    local ok, err = g.creature_pose_freeze(h, on)
+    if not ok then warn_once("freeze:" .. tostring(err), "creature_pose_freeze was refused: " .. tostring(err)) end
+    return ok
+  end
+  for id in pairs(frozen) do
+    if not snared[id] and not shown[id] and set(id, false) then frozen[id] = nil end
+  end
+  for _, t in ipairs({ snared, shown }) do
+    for id in pairs(t) do
+      if not frozen[id] and set(id, true) then frozen[id] = true end
+    end
+  end
 end
 
 local function finish(id, why, c)
@@ -217,8 +239,8 @@ M._on_shown_on, M._on_shown_off = on_shown_on, on_shown_off   -- for the unit te
 -- The World step (combat.every): the clock runs, every snared creature is held, a snare whose time is up ends.
 function M.step(step)
   if step.world ~= world_of then
-    snared, immune, clock, world_of = {}, {}, 0, step.world   -- shown snares go at world_exit: their events may come first
-  end
+    snared, immune, clock, world_of, frozen = {}, {}, 0, step.world, {}   -- shown snares go at world_exit: their events
+  end                                                                      -- may come first
   clock = clock + step.dt
   if next(shown) ~= nil then                     -- a shown creature that left this client's World is dropped
     local here = {}
@@ -227,7 +249,7 @@ function M.step(step)
       if not here[id] then shown_end(id, "gone") end
     end
   end
-  if next(snared) == nil then return end
+  if next(snared) == nil then return freeze_poses() end
   local found = {}
   combat.each_creature(step.world, function(c)
     local id = combat.id(c)
@@ -241,29 +263,10 @@ function M.step(step)
     elseif s.ends and clock >= s.ends then finish(id, "time", c)
     else M.hold(c, s) end
   end
+  freeze_poses()
 end
 
--- ---- the game's draw and hit code ----------------------------------------------------------------------------------------
-
--- draw_creature_join_site: EDI is the draw record of the creature drawn; its first word the creature.
-local function on_join(ctx)
-  local rec = ctx.edi
-  if rec == 0 then return end
-  local c = u32(rec)
-  if c == 0 then return end
-  local id = i64(c + C_ID)
-  local s = snared[id] or shown[id]
-  if not s then return end
-  local w = ffi.cast("uint32_t*", rec)
-  local a, b = REC_FIRST / 4, REC_LAST / 4 - 1
-  if not s.snap then
-    s.snap = {}
-    for i = a, b do s.snap[i] = w[i] end
-  else
-    for i = a, b do w[i] = s.snap[i] end
-  end
-end
-M._on_join = on_join                            -- for the unit test
+-- ---- the game's draw code and hits ---------------------------------------------------------------------------------------
 
 -- stun_mark_gate_site: ESI the creature. A stun given since the last step would show the mark: put it under the floor now.
 local function on_gate(ctx)
@@ -272,11 +275,9 @@ local function on_gate(ctx)
 end
 M._on_gate = on_gate
 
-local function on_hit(_, victim, _, hit)
-  if not hit or not snared[victim] then return nil end
-  put_i32(hit + H_STUN, 0); put_i32(hit + H_SLOW, 0)
-  put_f32(hit + H_DIR, 0); put_f32(hit + H_DIR + 4, 0); put_f32(hit + H_DIR + 8, 0)
-  return nil
+-- combat.hit: a hit on a snared creature gives it no stun.
+local function on_hit(ev)
+  if snared[ev.target_id] then ev.stun_ms = 0 end
 end
 M._on_hit = on_hit
 
@@ -294,9 +295,8 @@ function M.install()
   if installed then return end
   installed = true
   combat.every(M.step)
-  hook("draw_creature_join_site", on_join)
   hook("stun_mark_gate_site", on_gate)
-  sites.on_hit(on_hit)
+  kyubu.on("combat.hit", on_hit, 0, "both")     -- single-player raises it on the server side
   if kyubu.side ~= "server" then
     world_events.on("snare_on", on_shown_on)
     world_events.on("snare_off", on_shown_off)

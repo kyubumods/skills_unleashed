@@ -14,10 +14,10 @@
 -- each monster that holds an entry for the player (never one without: the game would then give every monster an entry), the player
 -- is kept out of the monsters' first-target scan (lib/sites on_scan, cube::CombatBehavior::targetScanSite of Server.exe) and the
 -- server's copy of the player has its stealth held full. It ends when its time runs out or at once when the player deals damage
--- (lib/sites on_hit: Server.exe applies every hit a client sends at its hitDamageSite); then the entries it held are erased
+-- (lib/sites on_hit: Server.exe raises combat.hit_applied for every hit a client sends); then the entries it held are erased
 -- (creature_map_erase), so the monsters must find the player again. The start and the end are told to every joined client on
 -- skills_unleashed:world (lib/world_events): `stealth_on { owner, ms }`, `stealth_off { owner, why }`; the caster's client ends
--- its own stealth look on a `revealed` (a joined client does not see its own hits on monsters at its hit sites). For bystanders the
+-- its own stealth look on a `revealed` (a joined client leaves its own hits to the server). For bystanders the
 -- server also tells `bomb { owner, from, view }` when it takes a bomb and `burst { owner, x, y, z }` where it burst; another client
 -- draws the bomb, the burst and the stealth look on the thrower from these four events (abilities/ninja.lua).
 --

@@ -1,6 +1,5 @@
-// Every enabled ability is defined as the design says.
-// Today no ability is enabled, so the real loop checks nothing; the checker itself is tested with synthetic definitions so
-// that the first ability meets a working gate. No game is needed.
+// Every enabled ability has a complete definition (check_definition.lua). The checker itself is tested with synthetic
+// definitions. No game is needed.
 #include "doctest.h"
 
 #include <filesystem>
@@ -97,8 +96,6 @@ TEST_CASE("definitions: each way of getting it wrong is named") {
 }
 
 TEST_CASE("definitions: every enabled ability is defined with the claim of its pair") {
-    // covers: skills-unleashed-mod/One claim per specialization: The owner of a pair
-    // covers: skills-unleashed-mod/Partial delivery: Two of eight finished (nothing but the enabled ones is defined)
     Vm vm;
     vm.run_file("check_definition.lua");
     vm.run(kPairs);

@@ -4,7 +4,7 @@
 // `smoke` marker). The event is the one the same client sends when joined: a third run captures it. Every applyHit
 // (attacker, target, damage, stun) of the whole cast must be the same on both. The server's checks refuse a strike too early in the
 // run, a target past the cap, a target off the aim, a `from` away from the player, a second strike and a strike with no run. What
-// stays unproved here: the delivery of the event over the game connection (replay server-assassin-0720).
+// is not covered here: the delivery of the event over the game connection.
 #include "doctest.h"
 
 #include "fake_world.hpp"
@@ -36,14 +36,13 @@ end)
 kyubu.symbols["cube::World::applyHit"] = addr_of(cb_apply)
 cb_stat = ffi.cast("float (__fastcall *)(void*)", function(p) return 10.0 end)
 kyubu.symbols["creature_damage"] = addr_of(cb_stat)
-cb_sound = ffi.cast("void (__fastcall *)(void*, void*, uint32_t, const void*, float, float)", function() end)
-kyubu.symbols["play_sound"] = addr_of(cb_sound)
 
 function put(a, off, v) ffi.cast("float*", a + off)[0] = v end
 function big_creature(id, x, y, z, hostile, hp, w, h)
   local small = creature(id, x, y, z, hostile, hp)
   local b = ffi.new("uint8_t[?]", 0x1500); keep[#keep + 1] = b
   local a = addr_of(b)
+  kyubu.game.grown(a, 0x1500)
   ffi.copy(ffi.cast("void*", a), ffi.cast("void*", small), 0x200)
   put(a, 0x80, w); put(a, 0x84, w); put(a, 0x88, h)
   return a
@@ -255,7 +254,8 @@ TEST_CASE("parity: the joined client's event: the target it drew and where it st
     CHECK(vm.num("EV.seq") == 1.0);
     CHECK(vm.num("EV.target.y") == doctest::Approx(10.0));
     CHECK(vm.num("EV.from.x") == doctest::Approx(0.0));
-    CHECK(vm.num("#kyubu.channel.sent") == 1.0);         // one event a run
+    vm.run("strikes = 0; for _, m in ipairs(kyubu.channel.sent) do if m.msg.kind == 'strike' then strikes = strikes + 1 end end");
+    CHECK(vm.num("strikes") == 1.0);                     // one event a run (lib/link's probe is another message)
 }
 
 TEST_CASE("parity: the server refuses a strike too early in its run") {

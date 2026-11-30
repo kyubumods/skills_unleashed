@@ -80,6 +80,21 @@ end
 --   "died"    it died in the air: the landing goes off where it was, without it
 --   "timeout" it has been in the air for max_air_ms: the landing goes off where it is
 --   "gone"    it left the World (the World was left or it was removed): nothing happens
+-- `mark.z` (blocks), when the caller keeps it, is the creature's height this step: a fall that stopped is a landing too.
+--
+-- Why the flag alone misses landings: the game undoes a z move that would enter a block, so a falling creature stops anywhere
+-- up to one move above the ground, and it is on the ground only with a solid block 0.2 below its feet. The game's own gravity
+-- closes the rest of the gap; the vz written here grows every step, so each next move enters the ground and is undone again,
+-- and the creature hangs above it, unflagged, while the push slides it on.
+local function fall_stopped(t, mark, dt_ms)
+  local z, last = mark.z, mark.last_z
+  mark.last_z = z
+  if type(z) ~= "number" or type(last) ~= "number" or mark.vz >= 0 then return false end
+  local due = -mark.vz * dt_ms / units.MS_PER_S          -- how far last step's vz moves it down in this step
+  if due < t.stall_min_drop then return false end
+  return last - z < due * t.stall_share
+end
+
 function M.fly(t, mark, dt_ms, seen)
   mark.age_ms = mark.age_ms + dt_ms
   if not seen.present then return "gone" end
@@ -87,6 +102,7 @@ function M.fly(t, mark, dt_ms, seen)
   if mark.age_ms > t.max_air_ms then return "timeout" end
   if not seen.grounded then mark.left_ground = true end
   if mark.left_ground and seen.grounded then return "land" end
+  if fall_stopped(t, mark, dt_ms) and mark.left_ground then return "land" end
   mark.vz = M.air_velocity(t, mark.vz, dt_ms)
   return "fly"
 end
@@ -150,9 +166,9 @@ end
 -- The numbers of the skill tooltip at `rank` (0 for an unlearned skill reads rank 1), as the game's text engine shows them:
 -- placeholder name (the dictionary writes it with an @) to text. Same source as the ability, so the tooltip cannot disagree.
 -- The names are two of the game's own placeholders (smash's cooldown, retreat's distance), used as carriers:
--- the engine did not resolve a name of the mod's own (the game showed them blank with the values in the map),
+-- the engine leaves a name of the mod's own blank even when the map holds it,
 -- and the placeholder map is built again for every tooltip, so overwriting a vanilla name for skill 9 changes nothing else.
--- The damage is not shown, by design: the numbers are the cooldown and the landing's radius.
+-- The damage is not shown: the numbers are the cooldown and the landing's radius.
 M.TOOLTIP_COOLDOWN, M.TOOLTIP_RADIUS = "smashcooldown", "retreatdistance"
 
 function M.tooltip_values(t, rank)

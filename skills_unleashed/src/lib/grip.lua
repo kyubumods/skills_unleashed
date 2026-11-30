@@ -1,41 +1,24 @@
 -- skills_unleashed.lib.grip: where the game draws a bow in a creature's right hand (hand B), so that a drawing of the mod (the
 -- Sniper's materializing bow, an EMTweaks ghost) can sit exactly there before the real bow is in the hand.
 --
--- What the game does (read from draw_creature, 0x4129C0; static, checked in play by `check` below): after a draw the
--- creature's draw record holds a 4x4 matrix per part (the creatures atlas, "Posing"), in Direct3D's row-vector form: row c is the
--- image of the model's axis c and row 4 the translation, in render space (blocks; x and y moved by the game controller's origin).
--- With column vectors and the helpers post-multiplied, the two that matter here are
---   hand B (slot 10)          Trunk * T(p) * R * S(-h, h, h) * T(-hand_size / 2)
---   its weapon (slot 7)       Trunk * T(p) * R * Rx(look_pitch / 2) * S(w) * T(grip)
+-- What the game does (creature_part_transform gives each part's matrix of the creature's last draw): row c is the image of the
+-- model's axis c and row 4 the translation, in Direct3D's row-vector form, in render space (blocks). With column vectors and the
+-- helpers post-multiplied, the two that matter here are
+--   hand B                    Trunk * T(p) * R * S(-h, h, h) * T(-hand_size / 2)
+--   its weapon                Trunk * T(p) * R * Rx(look_pitch / 2) * S(w) * T(grip)
 -- where p and R are hand B's position and angles, h and w the creature's hand and weapon scales (its appearance) and, for a bow
 -- (sub_type 6), grip = (-sx / 2, 1.5 - sy, -sz / 2) in the bow model's voxels. So the bow is a fixed turn and shift of the hand: from
 -- the hand's last drawn matrix, its model and the creature's numbers, the bow's place follows, for any race, pose and camera pitch.
 -- Hand B is drawn mirrored on x; the S(-1/h, 1/h, 1/h) that takes the hand back to R cancels the mirror.
-local ffi = require("ffi")
+local combat = require("skills_unleashed.lib.combat")
+local units = require("skills_unleashed.lib.units")
 
 local M = {}
 
-local RECORD = 0x1498                 -- cube::Creature: the draw record; its first word is the creature itself
-local REC_MATRICES, MATRIX_BYTES = 0xEC, 0x40
-local SLOT_ROOT, SLOT_WEAPON_B, SLOT_HAND_B = 0, 7, 10
-local REC_HANDS, REC_WEAPON_B = 0xCC, 0xDC   -- the record's Model* of the hands and of hand B's weapon
-local MODEL_SIZE = 0x44               -- Model: the size in voxels, three int32 (x, y, z)
-local C_LOOK_PITCH = 0x58             -- cube::Creature, degrees
-local C_HAND_SCALE, C_WEAPON_SCALE = 0xA4, 0xB0   -- the appearance's hand_scale and weapon_scale (0x68 + 0x2C, + 0x38, +0x10)
-local GC_ORIGIN = 0x1D8               -- GameController: two int64 (x, y, world units) a position gets added for render space
+local PART_WEAPON, PART_HAND_B = 7, 10   -- creature_part_transform's KY_PART_*: hand B and the weapon it holds
 local GRIP_TOP = 1.5                  -- a bow's hand is this many voxels in from the model's +y face (middle of x and z)
 local PITCH_SHARE = 0.5               -- the weapon turns about the hand's x by this share of the look pitch
 local GIMBAL = 1e-3                   -- below this the model's y is taken as straight up or down (yaw and roll then share a turn)
-local STALE_BLOCKS = 3                -- a record whose root is farther than this from the creature was not drawn lately
-local BLOCK = 65536
-
-M.offsets = { record = RECORD, matrices = REC_MATRICES, slot_root = SLOT_ROOT, slot_weapon = SLOT_WEAPON_B,
-  slot_hand = SLOT_HAND_B, hands = REC_HANDS, weapon = REC_WEAPON_B, model_size = MODEL_SIZE, look_pitch = C_LOOK_PITCH,
-  hand_scale = C_HAND_SCALE, weapon_scale = C_WEAPON_SCALE, origin = GC_ORIGIN }
-
-local function u32(a) return ffi.cast("uint32_t*", a)[0] end
-local function i32(a) return ffi.cast("int32_t*", a)[0] end
-local function f32(a) return ffi.cast("float*", a)[0] end
 
 -- ---- pure ------------------------------------------------------------------------------------------------------------------
 
@@ -122,66 +105,35 @@ end
 
 -- ---- the game ------------------------------------------------------------------------------------------------------------
 
-local function matrix(rec, slot)
-  local p = ffi.cast("float*", rec + REC_MATRICES + slot * MATRIX_BYTES)
-  local m = {}
-  for i = 0, 15 do m[i + 1] = p[i] end
-  return m
-end
-
-local function model_size(model)
-  return { i32(model + MODEL_SIZE), i32(model + MODEL_SIZE + 4), i32(model + MODEL_SIZE + 8) }
-end
-
--- The render origin (x, y in world units), or nil.
-local function origin()
-  local cell = kyubu.symbol and kyubu.symbol("cube::game_controller")
-  local gc = cell and u32(cell) or 0
-  if gc == 0 then return nil end
-  local o = ffi.cast("int64_t*", gc + GC_ORIGIN)
-  return tonumber(o[0]), tonumber(o[1])
-end
-
--- The draw record of `creature`, or nil when it does not name the creature (never drawn yet).
-local function record(creature)
-  local rec = creature + RECORD
-  if u32(rec) ~= creature then return nil end
-  return rec
+-- Part `part` of the last draw of `creature` (an address), or nil: never drawn, out of view, or no such part.
+local function part_of(creature, part)
+  local g = kyubu and kyubu.game
+  if not (g and g.creature_find and g.creature_part_transform) then return nil end
+  local h = g.creature_find(combat.id(creature))
+  if not h then return nil end
+  return g.creature_part_transform(h, part)
 end
 
 -- Where the game would draw a bow of size `size` in the right hand of `creature`, from its last draw, in world blocks (the
--- frame of bow_frame). `at` is the creature's position {x, y, z} in blocks: a record whose root is far from it is old (the
--- creature was not drawn lately) and gives nil, as does a record that cannot be read.
-function M.read(creature, size, at)
-  local rec = record(creature)
-  if not rec then return nil end
-  local hands = u32(rec + REC_HANDS)
-  local ox, oy = origin()
-  if hands == 0 or not ox then return nil end
-  local f = M.bow_frame(matrix(rec, SLOT_HAND_B), model_size(hands), f32(creature + C_HAND_SCALE),
-    f32(creature + C_WEAPON_SCALE), f32(creature + C_LOOK_PITCH), size)
+-- frame of bow_frame). Nil for a creature not drawn lately.
+function M.read(creature, size)
+  local p = part_of(creature, PART_HAND_B)
+  if not p or p.model_size[1] <= 0 then return nil end
+  local f = M.bow_frame(p.matrix, p.model_size, p.hand_scale, p.weapon_scale, p.look_pitch, size)
   if not f then return nil end
-  local root = matrix(rec, SLOT_ROOT)
-  local rx, ry, rz = root[13] - ox / BLOCK, root[14] - oy / BLOCK, root[15]
-  if math.abs(rx - at.x) > STALE_BLOCKS or math.abs(ry - at.y) > STALE_BLOCKS or math.abs(rz - at.z) > STALE_BLOCKS then
-    return nil
-  end
-  f.centre = { f.centre[1] - ox / BLOCK, f.centre[2] - oy / BLOCK, f.centre[3] }
+  -- from render space to the world: the part's place in world units against the matrix's own translation
+  for i = 1, 3 do f.centre[i] = f.centre[i] - p.matrix[12 + i] + p.pos[i] / units.BLOCK end
   return f
 end
 
--- The check of this file against the game: in one draw record, the bow the game drew in hand B (slot 7, its model's own size)
--- against the place bow_frame gives from the hand. Returns the distance of the middles (blocks) and the worst angle (degrees), or
--- nil when no weapon was drawn there.
+-- The check of this file against the game: in one draw, the bow the game drew in hand B (its model's own size) against the
+-- place bow_frame gives from the hand. Returns the distance of the middles (blocks) and the worst angle (degrees), or nil when no
+-- weapon was drawn there.
 function M.check(creature)
-  local rec = record(creature)
-  if not rec then return nil end
-  local hands, weapon = u32(rec + REC_HANDS), u32(rec + REC_WEAPON_B)
-  if hands == 0 or weapon == 0 then return nil end
-  local size = model_size(weapon)
-  local drawn = M.drawn_frame(matrix(rec, SLOT_WEAPON_B), size)
-  local want = M.bow_frame(matrix(rec, SLOT_HAND_B), model_size(hands), f32(creature + C_HAND_SCALE),
-    f32(creature + C_WEAPON_SCALE), f32(creature + C_LOOK_PITCH), size)
+  local hand, weapon = part_of(creature, PART_HAND_B), part_of(creature, PART_WEAPON)
+  if not hand or not weapon or hand.model_size[1] <= 0 or weapon.model_size[1] <= 0 then return nil end
+  local drawn = M.drawn_frame(weapon.matrix, weapon.model_size)
+  local want = M.bow_frame(hand.matrix, hand.model_size, hand.hand_scale, hand.weapon_scale, hand.look_pitch, weapon.model_size)
   if not drawn or not want then return nil end
   return M.difference(want, drawn)
 end

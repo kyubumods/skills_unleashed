@@ -23,14 +23,12 @@
 --
 -- Everything is hooked once, by install(), and stays: a hook written while the game runs stops every thread for a moment, which
 -- would be a hitch at each cast. Nothing here detours a function that a worker thread calls: Lua that waits for one of the game's
--- locks keeps the Lua state from the main thread, which holds that lock (a detour of save_character froze the game).
+-- locks keeps the Lua state from the main thread, which holds that lock (a detour of save_character would freeze the game).
 -- A callback that fails is caught and logged once.
 -- Another player's arrow (a joined client watching them): their client made it kind 1 with no skill flag, which this client would
 -- draw as a spell (a fireball) and end with a spell's explosion. A projectile of that shape whose shooter `handlers.watched(id)`
 -- names is drawn as the mod's arrow, flies through creatures (its hits are the server's: none is made here) and ends as an arrow;
 -- handlers.on_watched_flight and on_watched_surface give the looks.
--- Not proved in the game: the lock (read statically), death with the bow in the hand, the charge's hush (read
--- statically), a joined client.
 local ffi = require("ffi")
 local units = require("skills_unleashed.lib.units")
 
@@ -38,7 +36,7 @@ local M = {}
 
 -- cube::GameController
 local GC_PLAYER = 0x8006D0
-local GC_CAMERA = 0x140                                        -- camera_position: the camera's eye, three int64 in world units
+
 local KEY_M1, KEY_M2 = 4, 5                                    -- the key bytes of the two mouse buttons
 local BAR_CONTROLLER = 0x10                                    -- [ESP+0x10] at the bar site: the game controller
 local SAVE_PLAYER = 0x0C                                       -- [EBP+0xC] at the save site: the player the copy was made of
@@ -68,7 +66,7 @@ local CHARGE_SOUND, SOUND_VOLUME = 0x740, 0x14                 -- below EBP at t
 
 M.MARK = MARK
 M.offsets = { mode = C_MODE, charged = C_CHARGED, spent = C_SPENT, slot_left = SLOT_LEFT, slot_right = SLOT_RIGHT, item_size = ITEM_SIZE, item_mark = I_MARK,
-  item_level = I_LEVEL, gc_player = GC_PLAYER, gc_camera = GC_CAMERA, save_player = SAVE_PLAYER, proj_pos = PR_POS,
+  item_level = I_LEVEL, gc_player = GC_PLAYER, save_player = SAVE_PLAYER, proj_pos = PR_POS,
   proj_vel = PR_VEL, proj_skill = PR_SKILL, proj_kind = PR_KIND, proj_age = PR_AGE, shot_creature = SHOT_CREATURE,
   shot_projectile = SHOT_PROJECTILE, stop_flag = STOP_FLAG, inv_tabs = INV_TABS, held_count = HELD_COUNT, held_item = HELD_ITEM,
   bag_slot = BAG_SLOT, bag_item = BAG_ITEM, charge_sound = CHARGE_SOUND, sound_volume = SOUND_VOLUME }
@@ -110,9 +108,14 @@ M.local_player = local_player
 
 -- The camera's eye in blocks (x, y, z), or nil outside a game. The crosshair's ray runs from it through the player's aim.
 function M.camera()
-  local gc = controller()
-  if gc == 0 then return nil end
-  return units.to_blocks(i64(gc + GC_CAMERA)), units.to_blocks(i64(gc + GC_CAMERA + 8)), units.to_blocks(i64(gc + GC_CAMERA + 16))
+  local g = kyubu and kyubu.game
+  if not (g and g.camera_get) then return nil end
+  local cam, why = g.camera_get()
+  if not cam then
+    warn_once("camera:" .. tostring(why), "camera_get refused: " .. tostring(why))
+    return nil
+  end
+  return units.to_blocks(cam.eye[1]), units.to_blocks(cam.eye[2]), units.to_blocks(cam.eye[3])
 end
 
 -- ---- what the creature is doing ------------------------------------------------------------------------------------------

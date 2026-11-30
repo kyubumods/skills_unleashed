@@ -1,8 +1,8 @@
 // lib/grip.lua: where the game draws a bow in the right hand. The hand's and the bow's
 // matrices are built here the way draw_creature builds them, with an independent 4x4 product, and grip must
-// find the bow from the hand alone. What stays unproved until the ability is played: that the reading of draw_creature is right in
+// find the bow from the hand alone. Not covered here: that the reading of draw_creature is right in
 // the game (the ability logs grip.check once after each take), a pose with the appearance flag that turns the hand only, and a
-// draw record that is not refreshed (first person).
+// draw record that is not refreshed (first person). The loader's creature_part_transform is stood in for.
 #include "doctest.h"
 
 #include "lua_harness.hpp"
@@ -53,24 +53,15 @@ function bow_matrix(pitch)
     T(-SIZE[1] / 2, 1.5 - SIZE[2], -SIZE[3] / 2)))
 end
 
--- a creature with a draw record, a hands model, a weapon model, and the game controller's render origin
-C = buffer(0x2000)
-REC = C + grip.offsets.record
-O = grip.offsets
-function put_matrix(slot, d) for i = 1, 16 do putf(REC + O.matrices + slot * 0x40 + (i - 1) * 4, d[i]) end end
-function model(size) local m = buffer(0x60); for i = 1, 3 do puti(m + O.model_size + (i - 1) * 4, size[i]) end; return m end
-put32(REC, C)
-put32(REC + O.hands, model(HAND_SIZE))
-putf(C + O.hand_scale, HAND_SCALE); putf(C + O.weapon_scale, WEAPON_SCALE); putf(C + O.look_pitch, PITCH)
-put_matrix(O.slot_root, d3d(TRUNK))
-put_matrix(O.slot_hand, hand_matrix())
-GC = buffer(0x400)
+-- a creature (id 5) and what creature_part_transform gives for its parts: the matrix in render space, the place in world units
+C = buffer(0x200)
+ffi.cast("int64_t*", C + 8)[0] = 5
 ORG_X, ORG_Y = 65536 * 4000 + 1234, -65536 * 250 - 77
-ffi.cast("int64_t*", GC + O.origin)[0] = ORG_X
-ffi.cast("int64_t*", GC + O.origin + 8)[0] = ORG_Y
-cell = ffi.new("uint32_t[1]", GC); keep[#keep + 1] = cell
-kyubu.symbols["cube::game_controller"] = addr(cell)
-AT = { x = 3.5 - ORG_X / 65536, y = -2.25 - ORG_Y / 65536, z = 215.1 }   -- the creature's place in world blocks
+function part(matrix, size)
+  return { matrix = matrix, pos = { matrix[13] * 65536 - ORG_X, matrix[14] * 65536 - ORG_Y, matrix[15] * 65536 },
+           model_size = size, hand_scale = HAND_SCALE, weapon_scale = WEAPON_SCALE, look_pitch = PITCH }
+end
+kyubu.game.parts[5] = { [10] = part(hand_matrix(), HAND_SIZE) }
 )LUA";
 
 }  // namespace
@@ -119,40 +110,37 @@ TEST_CASE("grip: the ghost's yaw, pitch and roll turn a model's axes onto the bo
     CHECK(vm.num("worst") < 1e-6);
 }
 
-TEST_CASE("grip: read takes the hand from the player's draw record and gives world blocks; an old record gives nothing") {
+TEST_CASE("grip: read takes the hand of the creature's last draw and gives world blocks; one not drawn gives nothing") {
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
       render = grip.bow_frame(hand_matrix(), HAND_SIZE, HAND_SCALE, WEAPON_SCALE, PITCH, SIZE)
-      got = grip.read(C, SIZE, AT)
+      got = grip.read(C, SIZE)
       dx = got.centre[1] - (render.centre[1] - ORG_X / 65536)
       dy = got.centre[2] - (render.centre[2] - ORG_Y / 65536)
       dz = got.centre[3] - render.centre[3]
       _, turn = grip.difference(got, { centre = got.centre, axes = render.axes })
-      far = grip.read(C, SIZE, { x = AT.x + 10, y = AT.y, z = AT.z })      -- the root is far from the creature: not drawn lately
-      put32(REC, 0)
-      unnamed = grip.read(C, SIZE, AT)                                      -- a record that does not name the creature
-      put32(REC, C)
-      put32(REC + O.hands, 0)
-      handless = grip.read(C, SIZE, AT)
+      kyubu.game.parts[5][10] = part(hand_matrix(), { 0, 0, 0 })
+      handless = grip.read(C, SIZE)
+      kyubu.game.parts[5] = nil                                             -- not drawn lately
+      far = grip.read(C, SIZE)
     )LUA");
-    CHECK(vm.num("math.abs(dx)") < 1e-3);                                       // the record holds floats
+    CHECK(vm.num("math.abs(dx)") < 1e-3);
     CHECK(vm.num("math.abs(dy)") < 1e-3);
     CHECK(vm.num("math.abs(dz)") < 1e-3);
     CHECK(vm.num("turn") < 0.05);
     CHECK(vm.num("got.voxel") == doctest::Approx(0.086 * 0.95).epsilon(1e-5));
-    CHECK(vm.truthy("far == nil and unnamed == nil and handless == nil"));
+    CHECK(vm.truthy("far == nil and handless == nil"));
 }
 
-TEST_CASE("grip: check compares the bow the game drew with the place found from the hand, in one record") {
+TEST_CASE("grip: check compares the bow the game drew with the place found from the hand, in one draw") {
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
-      none_d = grip.check(C)                                                -- no weapon model yet
-      put32(REC + O.weapon, model(SIZE))
-      put_matrix(O.slot_weapon, bow_matrix(PITCH))
+      none_d = grip.check(C)                                                -- no weapon drawn
+      kyubu.game.parts[5][7] = part(bow_matrix(PITCH), SIZE)
       same_d, same_a = grip.check(C)
-      put_matrix(O.slot_weapon, bow_matrix(0))
+      kyubu.game.parts[5][7] = part(bow_matrix(0), SIZE)
       off_d, off_a = grip.check(C)
     )LUA");
     CHECK(vm.truthy("none_d == nil"));

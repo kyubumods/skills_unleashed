@@ -2,7 +2,7 @@
 // the client's own shoot packet (kyubu.game.shots), checks it, gives it the server's damage and pushes it into the World's list
 // (kyubu.game.projectile_push); the World's projectile step flies it, with lib/bow's patches ported to the server's sites. Here the
 // loader's two calls are fakes and the projectile step is driven by hand: its sites and hitCreature, as the game calls them. Not here:
-// the replay on Server.exe (the wall, the game's step), server-sniper-0720.
+// a game on Server.exe (the wall, the game's step).
 #include "doctest.h"
 
 #include "fake_world.hpp"

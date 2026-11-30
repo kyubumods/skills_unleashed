@@ -175,7 +175,7 @@ end
 -- The arrow's direction, a unit vector (dx, dy, dz), or nil for the game's own aim. `aim` is the point the crosshair is on and
 -- `from` where the arrow starts, {x, y, z} in blocks; `eye` is the camera's eye, or nil when it is not known.
 -- The game sends an arrow from the shooter's own position straight to the aimed point. With that point a block or two away (an
--- enemy at arm's length) the line is short and steep, and this arrow does not stop at the enemy: it flew on up, down or aside. So
+-- enemy at arm's length) the line is short and steep, and this arrow does not stop at the enemy: it flies on up, down or aside. So
 -- a point nearer than aim_near blocks (on the ground plan) is pushed out to that distance along the camera's heading, at its own
 -- height: the arrow leaves almost level, the way the player looks, and still passes the enemy. From aim_near on, and at that
 -- distance exactly, the aim is the game's.
@@ -483,16 +483,6 @@ function M.swirl(t, from, to, phase)
   return out, after
 end
 
--- The rule of the swirl's particles: a short life, and they slow down.
-function M.swirl_rule(t)
-  return { scale = t.swirl.scale, life_ms = t.swirl_life_ms, drag = t.swirl_drag }
-end
-
--- The rule of the puff's particles: a short life, and they slow down.
-function M.puff_rule(t)
-  return { scale = t.puff.scale, life_ms = t.puff_life_ms, drag = t.puff_drag }
-end
-
 -- The pulse's ring for lib/fx, at `pos` (world units), its plane across the arrow's line `dir` ({x, y, z}).
 function M.pulse_def(t, pos, dir)
   local grow = t.pulse_radius - t.pulse_inner - t.pulse_thickness
@@ -525,6 +515,8 @@ end
 function M.particles(t, name)
   local d = {}
   for k, v in pairs(t[name]) do d[k] = v end
+  -- the swirl and the puff live shorter than the game's own and slow down (<name>_life_ms, <name>_drag)
+  if name == "swirl" or name == "puff" then d.life_ms, d.drag = t[name .. "_life_ms"], t[name .. "_drag"] end
   d.color = t.color
   return d
 end

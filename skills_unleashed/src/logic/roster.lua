@@ -1,10 +1,11 @@
 -- skills_unleashed.logic.roster: which abilities the mod defines, in which order, and the class of each. Pure. The client and the
 -- server both read it: the loader numbers an ability by its place in the registry, and Server.exe looks a player's mode number up in
--- its own registry, so the server must define the same ids in the same order as the client (replay server-berserker-0720: with one
--- ability on the server the client's number found nothing there). Also the client's main.lua and the server's server/main.lua.
+-- its own registry, so the server must define the same ids in the same order as the client. Read by the client's main.lua and
+-- the server's server/main.lua.
 local M = {}
 
--- The specializations that have an ability, in the order they were delivered. The names are the game's, lower-cased.
+-- The specializations that have an ability, in the order they are defined (their numbers follow it). The names are the game's,
+-- lower-cased.
 M.ENABLED = { "berserker", "guardian", "sniper", "scout", "fire_mage", "water_mage", "ninja", "assassin" }
 
 M.CLASS = {

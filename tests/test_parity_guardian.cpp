@@ -3,7 +3,7 @@
 // end) and as Server.exe (server/guardian.lua: the taunt the joined client's `taunt` event declares, then the same
 // target, writes, cut and end). A third run, the same client joined, gives the event: it writes no threat and cuts no hit, and draws
 // the tint from the server's `taunt_on` / `taunt_off`. Not here: the rings, the cue, the bolts' model (client only), the real
-// threat map and hit sites (stood in on both sides), and the replay on Server.exe.
+// threat map and hit sites (stood in on both sides), and a game on Server.exe.
 #include "doctest.h"
 
 #include "fake_world.hpp"
@@ -59,11 +59,9 @@ function watch()
   local v = combat.threat_of(A, 1)
   if v ~= last then last = v; trace[#trace + 1] = ("A %.2f at %d"):format(v, now) end
 end
--- A hits the player for 100 through the game's damage site; the damage after the callbacks is recorded
+-- A hits the player for 100 (combat.hit); the damage after the callbacks is recorded
 function a_hits()
-  local h = make_hit(10, 1, 100)
-  kyubu.hooks["cube::World::hitDamageSite"]({ ebx = h })
-  local d = ffi.cast("float*", h + 0x10)[0]
+  local d = kyubu.hit(10, 1, 100).damage
   trace[#trace + 1] = ("hit %.2f at %d"):format(d, now)
   return d
 end
@@ -104,11 +102,8 @@ function sent_event()
   return "nil"
 end
 function tint_of(c)
-  local colour = ffi.new("float[4]", 1, 1, 1, 1); keep[#keep + 1] = colour
-  local stack = ffi.new("uint8_t[0x200]"); keep[#keep + 1] = stack
-  ffi.cast("uint32_t*", addr_of(stack) + 0x14)[0] = addr_of(colour)
-  kyubu.hooks["creature_draw_site"]({ esi = c, esp = addr_of(stack) })
-  return colour[1]
+  local tint = kyubu.game.tints[combat.id(c)]
+  return tint and tint[2] or 1
 end
 function tell(ev) require("skills_unleashed.lib.world_events")._on_message(kyubu.channel.SERVER, ev) end
 )LUA";

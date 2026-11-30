@@ -1,6 +1,6 @@
 // lib/glow.lua: the lights at a place, through the loader's light
-// API (kyubu.game.light_spawn, light_set, light_remove; the stub of lua_harness.hpp keeps the live lights). What stays unproved
-// until it is played: that the ground is lit (the loader's own test and probe light-place cover the push).
+// API (kyubu.game.light_spawn, light_set, light_remove; the stub of lua_harness.hpp keeps the live lights). Not covered here:
+// that the ground is lit (the loader's own tests cover the push).
 #include "doctest.h"
 
 #include "lua_harness.hpp"
@@ -36,8 +36,6 @@ TEST_CASE("glow: a light at a place is started once, moved after, cleared, and s
 }
 
 TEST_CASE("glow: no lamp site is hooked: the player's light is the light API's alone") {
-    // covers: "when casting the player should emit light, however he just pulls out a lantern", and the
-    // lamp glow dropped for the light API
     Vm vm;
     vm.run(R"LUA(
       glow = require("skills_unleashed.lib.glow")

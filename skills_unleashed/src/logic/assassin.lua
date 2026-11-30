@@ -260,19 +260,11 @@ end
 
 -- ---- the particles ---------------------------------------------------------------------------------------------------------
 
--- The names of the particle kinds (tuning `particles`), sorted, so the rules are set in one order.
-function M.particle_kinds(T)
-  local names = {}
-  for name in pairs(T.particles) do names[#names + 1] = name end
-  table.sort(names)
-  return names
-end
-
--- lib/fx's rule for the particle kind `name`: a short life cut at random, shrinking with its age, slowed and pushed up.
-function M.particle_rule(T, name)
+-- The life and motion of the particle kind `name`, as lib/fx takes them: a short life cut at random, shrinking with its age
+-- to one of `levels` parts of its size, slowed and pushed up.
+function M.particle_motion(T, name)
   local k = T.particles[name]
-  return { scale = k.scale, life_ms = k.life_ms, life_jitter = k.life_jitter, shrink = true, levels = k.levels, drag = k.drag,
-    rise = k.rise }
+  return { life_ms = k.life_ms, life_jitter = k.life_jitter, scale_end = k.scale / k.levels, drag = k.drag, rise = k.rise }
 end
 
 -- The lib/fx.scatter calls of one list of tuning (`smoke`, `puff`, `puff_end`, `wisp`) round the bottom point `at` {x, y, z} of a
@@ -286,8 +278,10 @@ function M.spawns(T, list, at, height, vel)
     local vx, vy = 0, 0
     if vel then vx, vy = vel.x * carry, vel.y * carry end
     local ax, ay, az = unpack(k.accel)
+    local def = M.particle_motion(T, s.kind)
+    def.type, def.scale, def.color, def.spreading, def.accel = k.type, k.scale, k.color, k.spreading, { ax + vx, ay + vy, az }
     out[#out + 1] = {
-      def = { type = k.type, scale = k.scale, color = k.color, spreading = k.spreading, accel = { ax + vx, ay + vy, az } },
+      def = def,
       centre = { at.x, at.y, at.z }, count = s.count, radius = s.radius, height = s.height or height, out = s.out,
     }
   end

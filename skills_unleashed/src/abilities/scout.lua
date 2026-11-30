@@ -8,13 +8,13 @@
 --              mod's trap_shut.wav, red particles at the others). A sprung trap lives as long as its snare, then fades, and the
 --              snare ends with it; an armed trap fades after 5 min; a fourth trap of the player makes the oldest go at once.
 --              While a trap waits (from its landing until it goes off) a V turns and bobs over it (a ghost of
---              models-src/make_trap_marker.py) and a still ring of EMTweaks' shockwave lies round it at the trigger radius; as it goes
+--              the marker model) and a still ring of EMTweaks' shockwave lies round it at the trigger radius; as it goes
 --              off, the V and the ring go and a ring grows out and fades. The game's swing sound is the throw, its drop sound each
 --              landing of the flight (louder the harder it lands).
 --   the snare is lib/snare's: held in place, no AI, one pose, no stun, whitish.
 --
 -- The trap is no creature of the game: the game's creatures cannot wear a mod's model, and a hidden one could be hit and would block
--- arrows (probe trap-body). Its flight is the game's gravity (about 30 blocks/s^2, measured in that probe) on the game's blocks.
+-- arrows. Its flight is under the game's gravity (about 30 blocks/s^2) on the game's blocks.
 -- The player may walk through the whole ability.
 --
 -- A joined client: at the `spawn` marker it sends `throw { from, yaw }` to the server

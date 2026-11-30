@@ -1,10 +1,11 @@
-// lib/sites.lua: the mid hooks into the game's hit and draw code. The hooks are
-// recorded by the stub of `kyubu` (kyubu.hooks, by site name) and called with a context table whose pointers lead into buffers
-// built here at the game's offsets. What stays unproved until the ability is played: that the real sites call with these
-// registers (mapping/symbols: probes taunt-target and taunt-visual) and the look of the result.
+// lib/sites.lua: the hits, the creature visuals and the mid hooks. The hit events are fired by the stub of `kyubu`
+// (kyubu.hit), the visual calls recorded by its kyubu.game, and the mid hooks (kyubu.hooks, by site name) called with a
+// context table whose pointers lead into buffers built here at the game's offsets. Not covered here: that the real events and
+// sites come as stood in, and the look of the result.
 #include "doctest.h"
 
 #include "lua_harness.hpp"
+#include "fake_world.hpp"
 
 using su_test::Vm;
 
@@ -47,31 +48,32 @@ ffi.cast("uint32_t*", stack + 0x10C)[0] = 0x00ABC000
 
 }  // namespace
 
-TEST_CASE("sites: a hit callback may replace the damage, and nothing installs before one is given") {
+TEST_CASE("sites: a hit callback may replace the damage of combat.hit, and nothing is listened for before one is given") {
     Vm vm;
     vm.run(kScene);
-    CHECK(vm.truthy("kyubu.hooks['cube::World::hitDamageSite'] == nil"));
+    CHECK(vm.truthy("kyubu.handlers['combat.hit'] == nil"));
     vm.run(R"LUA(
       seen = {}
-      ok = sites.on_hit(function(attacker, victim, damage)
-        seen[#seen + 1] = { attacker, victim, damage }
+      sites.on_hit(function(attacker, victim, damage, writable)
+        seen[#seen + 1] = { attacker, victim, damage, writable }
         if attacker == 10 then return damage * 0.5 end
         return nil
       end)
       sites.on_hit(function(attacker, victim, damage) if victim == 1 then return damage + 1 end end)
-      hook = kyubu.hooks['cube::World::hitDamageSite']
-      h1 = make_hit(10, 1, 100); hook({ ebx = h1 })        -- halved by the first, then +1 by the second
-      h2 = make_hit(11, 5, 40); hook({ ebx = h2 })         -- left alone
-      h3 = make_hit(11, 1, 40); hook({ ebx = h3 })         -- only the second
-      hook({ ebx = 0 })                                    -- no hit: nothing
+      h1 = kyubu.hit(10, 1, 100)                           -- halved by the first, then +1 by the second
+      h2 = kyubu.hit(11, 5, 40)                            -- left alone
+      h3 = kyubu.hit(11, 1, 40)                            -- only the second
+      seen_before = #seen
+      h4 = kyubu.hit(10, 1, 100, 0, "combat.hit_applied")  -- seen, not written
     )LUA");
-    CHECK(vm.truthy("ok == true"));
-    CHECK(vm.num("damage_of(h1)") == 51.0);
-    CHECK(vm.num("damage_of(h2)") == 40.0);
-    CHECK(vm.num("damage_of(h3)") == 41.0);
-    CHECK(vm.num("#seen") == 3.0);
-    CHECK(vm.truthy("seen[1][1] == 10 and seen[1][2] == 1 and seen[1][3] == 100"));
-    CHECK(vm.truthy("seen[1][3] == 100"));
+    CHECK(vm.num("h1.damage") == 51.0);
+    CHECK(vm.num("h2.damage") == 40.0);
+    CHECK(vm.num("h3.damage") == 41.0);
+    CHECK(vm.num("h4.damage") == 100.0);
+    CHECK(vm.num("seen_before") == 3.0);
+    CHECK(vm.truthy("seen[1][1] == 10 and seen[1][2] == 1 and seen[1][3] == 100 and seen[1][4] == true"));
+    CHECK(vm.truthy("seen[4][4] == false"));
+    CHECK(vm.num("#kyubu.handlers['combat.hit']") == 1.0);     // listened for once, whatever the number of callbacks
 }
 
 TEST_CASE("sites: a failing hit callback is logged once and the others still run") {
@@ -80,214 +82,101 @@ TEST_CASE("sites: a failing hit callback is logged once and the others still run
     vm.run(R"LUA(
       sites.on_hit(function() error("boom") end)
       sites.on_hit(function(a, v, d) return d * 2 end)
-      hook = kyubu.hooks['cube::World::hitDamageSite']
-      h = make_hit(1, 2, 10)
-      hook({ ebx = h }); hook({ ebx = h })
+      first = kyubu.hit(1, 2, 10)
+      second = kyubu.hit(1, 2, 10)
     )LUA");
-    CHECK(vm.num("damage_of(h)") == 40.0);                       // doubled twice
+    CHECK(vm.num("first.damage") == 20.0);
+    CHECK(vm.num("second.damage") == 20.0);
     CHECK(vm.num("kyubu.log_count('warn')") == 2.0);             // the failure once, and the missing push symbol once
 }
 
-TEST_CASE("sites: the tint multiplies the colour of the creature's draw and leaves the alpha") {
-    Vm vm;
-    vm.run(kScene);
-    vm.run(R"LUA(
-      c1, c2 = make_creature(10, 0), make_creature(11, 0)
-      sites.on_tint(function(creature) if id_of(creature) == 10 then return { 1.0, 0.5, 0.25 } end end)
-      hook = kyubu.hooks['creature_draw_site']
-      hook({ esi = c2, esp = stack })                       -- not tinted
-      before = { colour_b[0], colour_b[1], colour_b[2], colour_b[3] }
-      hook({ esi = c1, esp = stack })
-      hook({ esi = 0, esp = stack })                        -- no creature: nothing
-    )LUA");
-    CHECK(vm.truthy("before[1] == 1 and before[2] == 1 and before[3] == 1"));
-    CHECK(vm.num("colour_b[0]") == doctest::Approx(1.0));
-    CHECK(vm.num("colour_b[1]") == doctest::Approx(0.5));
-    CHECK(vm.num("colour_b[2]") == doctest::Approx(0.25));
-    CHECK(vm.num("colour_b[3]") == doctest::Approx(0.8));
-}
-
-TEST_CASE("sites: the mark is drawn on a wanted creature with the mod's model, and a faked stun is put back") {
-    Vm vm;
-    vm.run(kScene);
-    vm.run(R"LUA(
-      slots = {}
-      cb_get = ffi.cast("void* (__fastcall *)(void*, void*, int32_t)", function(this, edx, slot)
-        slots[#slots + 1] = { this = tonumber(ffi.cast("uint32_t", this)), slot = slot }
-        return ffi.cast("void*", 0xBEEF00)
-      end)
-      kyubu.symbols["ModelLoader::get"] = addr(cb_get)
-      wanted_id = 10
-      ok = sites.on_mark(function(c) return id_of(c) == wanted_id end, function() return 2570 end)
-      gate, model = kyubu.hooks['stun_mark_gate_site'], kyubu.hooks['stun_mark_model_site']
-
-      -- a wanted creature the game would not mark (stun -5000): the gate fakes a stun, the model site puts it back
-      c = make_creature(10, -5000)
-      gate({ esi = c })
-      faked = stun_of(c)
-      ctx = { esi = c, eax = 0x1000, esp = stack }
-      model(ctx)
-      restored, eax_marked = stun_of(c), ctx.eax
-
-      -- a wanted creature that really is stunned: the game draws the mark, the model is swapped, the stun is not touched
-      s = make_creature(10, 700)
-      gate({ esi = s })
-      kept = stun_of(s)
-      ctx2 = { esi = s, eax = 0x2000, esp = stack }
-      model(ctx2)
-
-      -- another creature: nothing changes
-      o = make_creature(11, -5000)
-      gate({ esi = o })
-      other = stun_of(o)
-      ctx3 = { esi = o, eax = 0x3000, esp = stack }
-      model(ctx3)
-    )LUA");
-    CHECK(vm.truthy("ok == true"));
-    CHECK(vm.num("faked") == 1.0);
-    CHECK(vm.num("restored") == -5000.0);
-    CHECK(vm.num("eax_marked") == double(0xBEEF00));
-    CHECK(vm.num("kept") == 700.0);
-    CHECK(vm.num("ctx2.eax") == double(0xBEEF00));
-    CHECK(vm.num("other") == -5000.0);
-    CHECK(vm.num("ctx3.eax") == double(0x3000));
-    CHECK(vm.num("slots[1].slot") == 2570.0);
-    CHECK(vm.num("slots[1].this") == double(0x00ABC000));
-}
-
-TEST_CASE("sites: without ModelLoader::get no mark hook goes in, and with it the gate comes only after the model site") {
-    Vm vm;
-    vm.run(kScene);
-    vm.run("none = sites.on_mark(function() return true end, function() return 1 end)");
-    CHECK(vm.truthy("none == false"));
-    CHECK(vm.truthy("kyubu.hooks['stun_mark_gate_site'] == nil and kyubu.hooks['stun_mark_model_site'] == nil"));
-    CHECK(vm.num("kyubu.log_count('warn')") == 1.0);
-
-    Vm vm2;
-    vm2.run(kScene);
-    vm2.run(R"LUA(
-      cb_get = ffi.cast("void* (__fastcall *)(void*, void*, int32_t)", function() return nil end)
-      kyubu.symbols["ModelLoader::get"] = addr(cb_get)
-      real_hook_mid = kyubu.hook_mid
-      kyubu.hook_mid = function(name, fn)               -- the model site's hook fails
-        if name == "stun_mark_model_site" then return nil, "no such site" end
-        return real_hook_mid(name, fn)
-      end
-      res = sites.on_mark(function() return true end, function() return 1 end)
-    )LUA");
-    CHECK(vm2.truthy("res == false"));
-    CHECK(vm2.truthy("kyubu.hooks['stun_mark_gate_site'] == nil"));     // a gate alone would leave a faked stun
-}
-
-TEST_CASE("sites: a hit is cut once at the push, so the number the game shows and the hp agree, and the damage site skips it") {
+TEST_CASE("sites: a hit of the special paths is cut at the push, before the game copies it") {
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
       kyubu.symbols["step_output_push_hit"] = 0x486760
-      calls = 0
-      ok = sites.on_hit(function(attacker, victim, damage)
-        calls = calls + 1
-        if attacker == 10 then return damage * 0.1 end
-        return nil
-      end)
+      sites.on_hit(function(attacker, victim, damage) if attacker == 10 then return damage * 0.1 end end)
       push = kyubu.fhooks["step_output_push_hit"]
-      site = kyubu.hooks["cube::World::hitDamageSite"]
       listed = {}
       function next_push(this, hit)                               -- the game's push: copies the Hit into the list
         if hit == nil then listed[#listed + 1] = -1; return end
         listed[#listed + 1] = ffi.cast("float*", ffi.cast("uint8_t*", hit) + 0x10)[0]
       end
-
       h1 = make_hit(10, 1, 100)
       push.fn(next_push, nil, ffi.cast("void*", h1))
-      shown = listed[1]                                          -- what the number reads
-      after_push = damage_of(h1)
-      site({ ebx = h1 })                                         -- applyHit's damage site, the same Hit
-      taken = damage_of(h1)
-      calls_one = calls
-
-      h2 = make_hit(10, 1, 100)                                  -- never pushed: other step code, a received hit
-      site({ ebx = h2 })
-      site_only = damage_of(h2)
-
-      h3 = make_hit(11, 1, 50)                                   -- someone else's hit: no change at either
+      h3 = make_hit(11, 1, 50)
       push.fn(next_push, nil, ffi.cast("void*", h3))
-      site({ ebx = h3 })
-      other = damage_of(h3)
-
       push.fn(next_push, nil, nil)                               -- a null Hit does not break the push
     )LUA");
-    CHECK(vm.truthy("ok == true"));
     CHECK(vm.truthy("push ~= nil and push.ctype:find('__thiscall', 1, true) ~= nil"));
-    CHECK(vm.num("shown") == doctest::Approx(10.0));            // the list's copy already holds the cut damage
-    CHECK(vm.num("after_push") == doctest::Approx(10.0));
-    CHECK(vm.num("taken") == doctest::Approx(10.0));            // not cut a second time
-    CHECK(vm.num("calls_one") == 1.0);
-    CHECK(vm.num("site_only") == doctest::Approx(10.0));
-    CHECK(vm.num("other") == 50.0);
-    CHECK(vm.num("#listed") == 3.0);                            // h1, h3 and the null one reach the game's push (h2 never)
+    CHECK(vm.num("listed[1]") == doctest::Approx(10.0));
+    CHECK(vm.num("damage_of(h1)") == doctest::Approx(10.0));
+    CHECK(vm.num("damage_of(h3)") == 50.0);
+    CHECK(vm.num("#listed") == 3.0);
+    CHECK(vm.num("kyubu.log_count('warn')") == 0.0);
 }
 
-TEST_CASE("sites: a normal hit is cut at the list site, where hitCreature copies it, and the damage site skips it") {
-    Vm vm;
-    vm.run(kScene);
-    vm.run(R"LUA(
-      calls = 0
-      ok = sites.on_hit(function(attacker, victim, damage)
-        calls = calls + 1
-        if attacker == 10 then return damage * 0.1 end
-        return nil
-      end)
-      list_site = kyubu.hooks["cube::World::hitListSite"]
-      site = kyubu.hooks["cube::World::hitDamageSite"]
-      frame = addr(buf(0x200))                                   -- hitCreature's frame: its Hit is at ESP + 0xC4
-      hit = frame + 0xC4
-      function set_hit(attacker, victim, damage)
-        ffi.cast("int64_t*", hit)[0] = attacker
-        ffi.cast("int64_t*", hit + 8)[0] = victim
-        ffi.cast("float*", hit + 0x10)[0] = damage
-      end
-
-      set_hit(10, 1, 100)
-      list_site({ esp = frame })
-      shown = damage_of(hit)                                     -- what the copy made next reads
-      site({ ebx = hit })                                        -- applyHit, the same Hit
-      taken = damage_of(hit)
-      calls_one = calls
-
-      set_hit(10, 1, 60)                                         -- the next hit, the same frame address
-      list_site({ esp = frame })
-      site({ ebx = hit })
-      second = damage_of(hit)
-
-      set_hit(11, 1, 50)                                         -- someone else's: no change
-      list_site({ esp = frame })
-      site({ ebx = hit })
-      other = damage_of(hit)
-    )LUA");
-    CHECK(vm.truthy("ok == true"));
-    CHECK(vm.truthy("list_site ~= nil"));
-    CHECK(vm.num("shown") == doctest::Approx(10.0));            // the copy already holds the cut damage
-    CHECK(vm.num("taken") == doctest::Approx(10.0));            // and the hp is cut once, not twice
-    CHECK(vm.num("calls_one") == 1.0);
-    CHECK(vm.num("second") == doctest::Approx(6.0));
-    CHECK(vm.num("other") == 50.0);
-    CHECK(vm.num("calls") == 3.0);
-}
-
-TEST_CASE("sites: without the push symbol the damage site still cuts, and the missing number fix is said once") {
+TEST_CASE("sites: without the push symbol the events still cut, and the missing hook is said once") {
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
       sites.on_hit(function(attacker, victim, damage) return damage * 0.5 end)
       sites.on_hit(function() return nil end)
       none = kyubu.fhooks["step_output_push_hit"]
-      h = make_hit(10, 1, 80)
-      kyubu.hooks["cube::World::hitDamageSite"]({ ebx = h })
+      h = kyubu.hit(10, 1, 80)
     )LUA");
     CHECK(vm.truthy("none == nil"));
-    CHECK(vm.num("damage_of(h)") == 40.0);
+    CHECK(vm.num("h.damage") == 40.0);
     CHECK(vm.num("kyubu.log_count('warn')") == 1.0);
+}
+
+TEST_CASE("sites: tint and mark are given to the loader when they change, the factors of several callbacks multiplied") {
+    Vm vm;
+    vm.run(su_test::kFakeWorld);
+    vm.run(R"LUA(
+      sites = require("skills_unleashed.lib.sites")
+      c1, c2 = creature(10, 0, 0, 0, true, 100), creature(11, 0, 0, 0, true, 100)
+      W = world_of({ c1, c2 }, 0, false)
+      combat.install_hook()
+      green, wide, marked, slot = true, true, true, nil
+      sites.on_tint(function(c) if green and combat.id(c) == 10 then return { 1.0, 0.5, 0.25 } end end)
+      sites.on_tint(function(c) if wide and combat.id(c) == 10 then return { 9.0, 2.0, 2.0 } end end)
+      sites.on_mark(function(c) return marked and combat.id(c) == 10 end, function() return slot end, 0.4)
+      world_event(W)
+      g = kyubu.game
+      t1 = { g.tints[10][1], g.tints[10][2], g.tints[10][3] }
+      unmarked = g.marks[10]                                 -- no model slot yet
+      other = g.tints[11] == nil and g.marks[11] == nil
+      calls = g.visual_calls
+      world_event(W)
+      still = g.visual_calls - calls                         -- nothing changed: no call
+      slot = 2570
+      world_event(W)
+      mark_slot, mark_scale = g.marks[10].slot, g.marks[10].max_scale
+      wide = false
+      world_event(W)
+      t2 = { g.tints[10][1], g.tints[10][2] }
+      green, marked = false, false
+      world_event(W)
+      cleared = g.tints[10] == nil and g.marks[10] == nil
+    )LUA");
+    CHECK(vm.num("t1[1]") == 8.0);                             // 9 is past the loader's limit
+    CHECK(vm.num("t1[2]") == 1.0);
+    CHECK(vm.num("t1[3]") == 0.5);
+    CHECK(vm.truthy("unmarked == nil and other == true"));
+    CHECK(vm.num("still") == 0.0);
+    CHECK(vm.num("mark_slot") == 2570.0);
+    CHECK(vm.num("mark_scale") == doctest::Approx(0.4));
+    CHECK(vm.num("t2[1]") == 1.0);
+    CHECK(vm.num("t2[2]") == 0.5);
+    CHECK(vm.truthy("cleared == true"));
+}
+
+TEST_CASE("sites: Server.exe draws nothing, so it keeps no tint") {
+    Vm vm;
+    vm.run(kScene);
+    vm.run("kyubu.side = 'server'; res = sites.on_tint(function() return { 2, 2, 2 } end)");
+    CHECK(vm.truthy("res == false and kyubu.handlers['sim.world_step'] == nil"));
 }
 
 TEST_CASE("sites: a wanted walk keeps the full-speed bit the input gave and the lock-on cap whole") {

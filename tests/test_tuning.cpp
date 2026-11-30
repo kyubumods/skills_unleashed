@@ -98,7 +98,6 @@ TEST_CASE("tuning: at_rank clamps both ways") {
 }
 
 TEST_CASE("tuning: every block registered in lib/tuning.lua has the shape") {
-    // covers: skills-unleashed-mod/Every number in one table: Retiming an ability (the shape half)
     Vm vm;
     vm.run("t = require('skills_unleashed.lib.tuning'); bad = {}; "
            "for name, b in pairs(t.blocks) do local ok, why = t.check(b, name); if not ok then bad[#bad + 1] = why end end");
@@ -108,12 +107,10 @@ TEST_CASE("tuning: every block registered in lib/tuning.lua has the shape") {
 // --- the numeric-literal scan -----------------------------------------------------------------------------------------
 
 TEST_CASE("literal scan: 0, 1 and 2 pass, in any spelling that has the same value") {
-    // covers: skills-unleashed-mod/Every number in one table: A literal in an ability file (the passing side)
     CHECK(su_test::numeric_literals_beyond_012("local a = 0\nlocal b = 1\nlocal c = 2\nlocal d = 1.0 + 2.0 + 0x2 - 0.0\n").empty());
 }
 
 TEST_CASE("literal scan: any other number is reported with its line") {
-    // covers: skills-unleashed-mod/Every number in one table: A literal in an ability file
     const auto r = su_test::numeric_literals_beyond_012("local a = 0\nlocal range = 6\nlocal r2 = 0.5\nlocal h = 0x10\nlocal e = 1e3\n");
     REQUIRE(r.size() == 4);
     CHECK(r[0].line == 2);
@@ -143,7 +140,6 @@ TEST_CASE("literal scan: a number after a comment on the same line and a negativ
 }
 
 TEST_CASE("literal scan: src/abilities and src/logic hold no number but 0, 1 and 2") {
-    // covers: skills-unleashed-mod/Every number in one table: A literal in an ability file
     std::ostringstream found;
     for (const char* dir : {"abilities", "logic"}) {
         const fs::path p = fs::path(SU_MOD_DIR) / "src" / dir;

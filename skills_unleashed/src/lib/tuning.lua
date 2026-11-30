@@ -2,12 +2,12 @@
 -- This is the only place such a number is written. Abilities and logic modules read it; the unit test scans
 -- src/abilities/ and src/logic/ for a numeric literal other than 0, 1 and 2 and fails on one.
 --
--- Every timing is work in progress and expected to change (`wip = true`). After a change here the
--- game needs a restart, because duration_ms, cooldown and mp cost are read once when the ability is defined. The hit
--- lands on the clip's `hit` marker, so moving the strike inside the ability is a marker edit, not a number here.
+-- After a change here the game needs a restart, because duration_ms, cooldown and mp cost are read once when the ability is
+-- defined. The hit lands on the clip's `hit` marker, so moving the strike inside the ability is a marker edit, not a number
+-- here.
 --
 -- A block (one per specialization, key = the specialization's lower-case name):
---   wip         = true        the timings are a first guess; false once they are final
+--   wip         = true        a required boolean: true while the timings may still change
 --   duration_ms = 800         1 to 60000: the whole ability, the clip stretches to it (`duration = "ability"`)
 --   cooldown_ms = { 9000, 8000, 7000 }   one value per rank 1..max_rank, each 0 to 3600000; rank 0 uses the first
 --   cooldown_curve = { base_ms = 60000, cut_ms = 30000 }   instead of cooldown_ms: the game's own shape, base - cut * power(rank - 1)
@@ -15,12 +15,6 @@
 --   mp_cost     = 0           0 to 1: a fraction of the character's mp (rage for a warrior), taken once at the start
 --   max_rank    = 3           1 to 255 (the loader keeps one cooldown per rank; ranks above read the last)
 --   ...and the ability's own numbers (range, damage by rank, speeds): named fields, numbers or arrays of numbers.
---
--- Template, copy it into M.blocks when an ability starts:
---   M.blocks.berserker = {
---     wip = true,
---     duration_ms = ..., cooldown_ms = { ... }, mp_cost = ..., max_rank = ...,
---   }
 local M = {}
 
 M.blocks = {}
@@ -60,6 +54,8 @@ M.blocks.berserker = {
   primary_push = 14.0,             -- blocks per second away from the player, kept every step of the flight
   air_stun_ms = 300,               -- kept stunned this long each step while it flies
   max_air_ms = 5000,               -- the landing goes off here at the latest
+  stall_min_drop = 0.05,           -- blocks: a step whose vz should drop it at least this far is checked for a stopped fall
+  stall_share = 0.25,              -- a fall that drops less than this share of that has met the ground: a landing
   -- the other targets of the strike
   secondary_push = 5.0,            -- blocks per second, away from the player
   secondary_lift = 3.0,            -- blocks per second, up
@@ -137,8 +133,9 @@ M.blocks.guardian = {
   ring_color = { 1.0, 0.35, 0.1, 1.0 },
   ring_drop = 1.0,                 -- blocks: the rings are drawn this far below the player's position, on the ground
   -- the cue at the shout: one of the game's own sounds (play_sound ids, mapping/atlas/audio.md): 40 magic02.wav is a 0.3 s zap.
-  -- Alternatives: 24 block.wav (a shield clang, 0.6 s), 93 bulwark.wav, 25 shield-slam.wav, 37 channel-hit.wav, 55 charge2.wav.
   shout_sound = 40,
+  -- the bolts over the head are sized by the creature (its hit box width x 0.1, the game's unit); a huge creature is capped at this
+  bolts_max_scale = 0.3,           -- 0.3 is a creature 3 blocks wide
   -- a creature that cannot be taunted for now (its immunity runs): a cold blue tint
   immune_tint = { 0.55, 0.75, 1.0 },
 }
@@ -249,7 +246,7 @@ M.blocks.sniper = {
   charge_speed = 7.0,              -- blocks a second, towards the bow
   charge_reach = 0.3,              -- blocks: a particle this near the bow's middle ends
   charge_life_ms = 1500,           -- at the latest (a particle the bow ran away from)
-  steer_linger_ms = 2000,          -- the steering goes on this long after the last charge or arrow, for what is still in the air
+  steer_linger_ms = 2000,          -- the steering goes on this long after the last mote or charge, for what is still in the air
   bow_forward = 0.9,               -- blocks in front of the player: the middle of the held bow
   bow_height = 0.3,                -- blocks above the player's position
   -- the release: one small ring in front of the player, across the facing direction
@@ -268,7 +265,7 @@ M.blocks.sniper = {
   -- the swirl: white particles that go with the trail in a helix round the arrow's line. They appear on
   -- the line behind the arrow with a small push outward and sideways, which turns with the distance flown, and slow down
   -- (lib/fx's rule: swirl_drag a second).
-  swirl = { type = 4, count = 1, scale = 0.09, spreading = 0.05 },         -- the scale names its particles for the rule
+  swirl = { type = 4, count = 1, scale = 0.09, spreading = 0.05 },
   swirl_spacing = 0.5,             -- blocks between two points of the swirl
   swirl_max_points = 8,            -- at most this many points in one World step
   swirl_strands = 1,               -- the helix's arms
@@ -285,8 +282,8 @@ M.blocks.sniper = {
   pulse_ticks = 25,                -- 20 ms each
   pulse_fade_tick = 12,
   pulse_fade_speed = 0.075,
-  -- where the arrow meets a surface: a pure white puff (type 4 takes the colour). It flies out far and slows (the rule: life
-  -- and drag), the scale names its particles.
+  -- where the arrow meets a surface: a pure white puff (type 4 takes the colour). It flies out far and slows (puff_life_ms,
+  -- puff_drag).
   puff = { type = 4, count = 90, scale = 0.22, spreading = 12.0 },
   puff_life_ms = 1200,
   puff_drag = 1.5,
@@ -325,7 +322,7 @@ M.blocks.scout = {
   mp_cost = 0,
   max_rank = 255,
   -- the throw (blocks, blocks a second, from the player's position and facing): about 3 blocks to rest with two bounces under
-  -- the game's gravity (probe trap-body: about 30 blocks/s^2)
+  -- the game's gravity (about 30 blocks/s^2)
   throw_ahead = 0.6,               -- where the trap starts: this far in front of the player
   throw_up = 0.8,                  -- and this far above the player's position (the hand in front of the chest)
   throw_speed = 4.5,               -- forward
@@ -340,7 +337,7 @@ M.blocks.scout = {
   step_up = 0.45,                  -- a wall: the block this far above the trap's bottom ahead of it stops the forward speed
   flight_max_ms = 4000,            -- a trap still flying after this lies down where it is
   fall_max = 16.0,                 -- blocks: a trap that falls this far below where it left the hand lies down there
-  -- the look (models-src/make_scout_trap.py: 13 voxels across; about 1.1 blocks, a block taken as 11.6 of the player's voxels)
+  -- the look (13 voxels across; about 1.1 blocks, a block taken as 11.6 of the player's voxels)
   voxel = 0.0862,
   trap_color = { 1.0, 1.0, 1.0, 1.0 },
   open_clip = "assets/animations/scout_trap_open.anim.toml",
@@ -380,7 +377,7 @@ M.blocks.scout = {
   bounce_sound = 57,               -- drop.wav, at each landing of the flight
   bounce_sound_min = 0.5,          -- blocks/s: a landing slower than this is silent
   bounce_loud_speed = 6.0,         -- blocks/s: a landing this fast is at full volume; slower ones quieter in proportion
-  -- the V over each trap (models-src/make_trap_marker.py), shown from the landing until the trap goes off
+  -- the V over each trap, shown from the landing until the trap goes off
   marker_model = "assets/models/skills_unleashed-scout-trap-marker.cub",
   marker_voxel = 0.06,             -- blocks a voxel: the V is about 0.6 blocks tall
   marker_height = 1.6,             -- blocks: its middle over the trap's bottom
@@ -417,7 +414,7 @@ M.blocks.fire_mage = {
   max_rank = 255,                  -- the loader's last rank
   charge_clip = "skills_unleashed:fire_mage",
   release_clip = "skills_unleashed:fire_mage_release",
-  -- the held charge (probe fire-mage-charge): the script grows `charged_mp` itself at the game's own rate, at most the player's mp
+  -- the held charge: the script grows `charged_mp` itself at the game's own rate, at most the player's mp
   charge_rate = 0.00075,           -- charged mp a millisecond: a full bar in 1.33 s
   hold_max_ms = 10000,             -- the key held this long is released for the player
   min_charge = 0.1,                -- a release with less than this casts nothing and costs nothing
@@ -566,7 +563,7 @@ M.blocks.water_mage = {
   chains_voxel_radius = 8,         -- voxels
   chains_voxel_height = 16,        -- voxels
   chains_voxel_max = 1.0,          -- blocks: EMTweaks' own limit on a voxel
-  -- the mod's own sounds (lib/sound; built by sounds-src/make_water_mage_sounds.py): the pulse leaving the feet at the `cast`
+  -- the mod's own sounds (lib/sound): the pulse leaving the feet at the `cast`
   -- marker, and the chains for each enemy the ring snares (at most catch_sound_max, catch_sound_gap_ms apart, so each is heard)
   cast_sound = "wm_cast.wav",
   cast_volume = 0.6,
@@ -603,8 +600,8 @@ M.blocks.ninja = {
   damage_mult = 2.0,               -- times the player's damage stat
   stun_ms = 5000,                  -- the creature the bomb struck only (on the ground: the nearest in the splash)
   blast_speed = 24.0,              -- blocks/s away from the impact, the player only: about 10 blocks of height
-  -- true stealth: threat -1 each step on every enemy that holds the player, the scan cut, the game's stealth held at 1.0 (probe
-  -- ninja-scan-skip); at its end those entries are erased
+  -- true stealth: threat -1 each step on every enemy that holds the player, the scan cut, the game's stealth held at 1.0; at
+  -- its end those entries are erased
   stealth_ms = 5000,               -- 5 s at rank 1
   stealth_gain_ms = 6000,          -- toward 11 s with diminishing returns (rank n adds this times power(n - 1))
   stealth_hold = 1.0,              -- the game's stealth amount written each step (its most)
@@ -614,7 +611,7 @@ M.blocks.ninja = {
                                    -- raised since (the creature the player hit, its alerted allies at 0.5) stays
   watch_stealth_slack_ms = 1000,   -- a bystander ends another player's stealth look this long after the server's `ms` when
                                    -- no `stealth_off` came (a lost message)
-  -- the bang: the mod's own sound (lib/sound; built by sounds-src/make_ninja_sounds.py), quieter with its distance from the
+  -- the bang: the mod's own sound (lib/sound), quieter with its distance from the
   -- listener (lib/sound play_at)
   bang_sound = "nj_bang.wav",
   bang_volume = 1.0,
@@ -657,7 +654,7 @@ M.blocks.assassin = {
   -- the clones' strike, one clip per rogue weapon, each on an ability that is on no bar: lib/shadow draws a
   -- clone in its weapon's clip at the clone's age, so the strike lands as it passes the target (dash_ms / 2)
   clone_clips = {
-    fists = "skills_unleashed:assassin_clone_fists",          -- a flying punch-kick, fist and foot forward together
+    fists = "skills_unleashed:assassin_clone_fists",          -- a flying punch, the fist forward
     longsword = "skills_unleashed:assassin_clone_longsword",  -- a samurai cut: at the hip pointing back, slashed forward and up
     daggers = "skills_unleashed:assassin_clone_daggers",      -- both blades from the sides, thrust forward together
   },
@@ -687,16 +684,16 @@ M.blocks.assassin = {
   strike_range_slack = 4.0,        -- the server: blocks past target_cap the target may be from its copy of the player
   strike_cone_deg = 45.0,          -- the server: degrees between the target, seen from its copy, and that copy's aim
   strike_cone_min = 2.0,           -- the server: blocks: a target (or an aim) nearer than this is not checked for its direction
-  -- the look: the clones are the player drawn again in black (probe shadow-clone-draw), see-through as they fade
+  -- the look: the clones are the player drawn again in black, see-through as they fade
   clone_color = { 0.0, 0.0, 0.0, 1.0 },
   -- the afterimages: copies of the clone where it was a moment before, in the pose it had then, more
   -- see-through the older they are
   trail_count = 4,
   trail_spacing_ms = 22,           -- between two copies: 1.4 blocks at the dash's speed
   trail_alpha = 0.5,               -- the newest copy's opacity; each older one less, the oldest a quarter of it
-  -- the particles: the game's own (type 4 takes the colour), small, each kind named by its exact scale for lib/fx's rule: a
-  -- short life (cut at random by up to life_jitter of it), shrinking with its age in `levels` steps, slowed by drag and pushed
-  -- up by rise (blocks a second squared).
+  -- the particles: the game's own (type 4 takes the colour), small, each kind with a short life (cut at random by up to
+  -- life_jitter of it), shrinking with its age to one of `levels` parts of its size, slowed by drag and pushed up by rise
+  -- (blocks a second squared).
   particles = {
     smoke_dark = { type = 4, scale = 0.1931, color = { 0.05, 0.05, 0.06, 1.0 }, accel = { 0, 0, 0.6 }, spreading = 0.12,
       life_ms = 950, life_jitter = 0.5, levels = 5, drag = 1.4, rise = 2.4 },
@@ -729,8 +726,7 @@ M.blocks.assassin = {
   },
   smoke_every_ms = 40,             -- a burst this often, from the `smoke` marker
   smoke_end_ms = 1150,             -- until this ability time (the last clone has passed)
-  steer_linger_ms = 1400,          -- the particle rules stay this long after the last particle was made (their longest life and more)
-  -- the aura: black ash on a rising spiral round the feet (models-src/make_assassin_ash.py), two copies turning
+  -- the aura: black ash on a rising spiral round the feet, two copies turning
   ash_model = "assets/models/skills_unleashed-assassin-ash.cub",   -- 25 x 25 x 13 voxels
   ash_voxel = 0.08,                -- blocks a voxel: a ring about 1.4 blocks across
   ash_voxel_inner = 0.06,          -- the second copy, smaller and higher

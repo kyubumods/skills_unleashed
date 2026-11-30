@@ -11,10 +11,10 @@
 --   fx.preset(name, pos, color, scale_mul)   plays a preset: "<name>" of this mod, or a full name with a dot ("vanilla.hit")
 --   fx.burst(def, pos)           one effect of the game's particles with every value given
 --   fx.ring(def, pos, facing)    a ring of effects that run to its middle (time above 0) or away from it (docs/emtweaks.md)
---   fx.sphere, fx.rect, fx.rule, fx.steer   particles that fly in to a point (or the nearest point of a line) and end there,
---                                or live shorter, and may shrink to nothing on the way in (see "steering" below)
---   fx.scatter                   single particles in a small upright cylinder, each pushed out from its axis: with a rule that
---                                shrinks them with their age and makes them rise, a puff of smoke
+--   fx.sphere, fx.rect, fx.rule, fx.steer   particles that fly in to a point (or the nearest point of a line) that may move
+--                                while they fly, and end there; they may shrink to nothing on the way in (see "steering" below)
+--   fx.scatter                   single particles in a small upright cylinder, each pushed out from its axis: with a short life,
+--                                a shrink and a rise, a puff of smoke
 --   fx.ghost(def), fx.ghost_set(id, pos, rotation, alpha), fx.ghost_cancel(id)   a voxel model drawn see-through at any angle
 --                                (EMTweaks' emtweaks:ghost)
 --   fx.beam(def), fx.beam_move(id, pos, dir, length), fx.beam_cancel(id), fx.shockwave_cancel(id)   a see-through ray of light
@@ -302,9 +302,39 @@ local function fill_particle(d, def, pos)
   d.color[0], d.color[1], d.color[2], d.color[3] = c[1], c[2], c[3], c[4] or 1
 end
 
--- One effect of the game's particles. def: type 0..4, count, scale, spreading, accel {x,y,z}, color {r,g,b,a}.
+-- True for a def whose particles do not just live and fall as the game's: Kyubu's particle_spawn makes those.
+local function moving(def)
+  return def.life_ms ~= nil or def.drag ~= nil or def.rise ~= nil or def.scale_end ~= nil
+end
+
+-- Particles with their own life and motion (kyubu.game.particle_spawn): life_ms, life_jitter (0 to 1: each life is cut by up to
+-- that share, at random), scale_end (the size goes to it over the life), drag (a share of the speed a second), rise (blocks a
+-- second squared, upwards). Returns true, or false (logged once).
+local function spawn_moving(def, pos)
+  local g = kyubu and kyubu.game
+  if not (g and g.particle_spawn) then
+    warn_once("moving", "this Kyubu has no particle_spawn: some particles are skipped")
+    return false
+  end
+  local c = def.color or { 1, 1, 1, 1 }
+  local x, y, z = vec3(pos or def.pos, { 0, 0, 0 })
+  local life = def.life_ms
+  local ok, err = g.particle_spawn({ pos = { x, y, z }, type = def.type or 1, count = def.count or 8, scale = def.scale or 0.3,
+    spreading = def.spreading or 3, accel = { vec3(def.accel, { 0, 0, 0 }) }, color = { c[1], c[2], c[3], c[4] or 1 },
+    life_ms = life, life_jitter_ms = life and def.life_jitter and math.floor(life * def.life_jitter) or nil,
+    scale_end = def.scale_end, drag = def.drag, rise = def.rise })
+  if not ok then
+    warn_once("moving:" .. tostring(err), "particle_spawn refused: " .. tostring(err))
+    return false
+  end
+  return true
+end
+
+-- One effect of the game's particles. def: type 0..4, count, scale, spreading, accel {x,y,z}, color {r,g,b,a}; with life_ms,
+-- drag, rise or scale_end the particles get that life and motion (spawn_moving).
 function M.burst(def, pos)
   effect_log.note("burst", pos or def.pos)
+  if moving(def) then return spawn_moving(def, pos) end
   local api = interface(PARTICLES, "EmParticleApi*")
   if not api then return false end
   local d = ffi.new("EmParticleDef")
@@ -601,16 +631,14 @@ end
 -- exact scale (a float no other effect uses) and gives them a shorter life, or a point to fly to at a speed, where they end.
 -- The game draws a particle as a cube of its scale's side and nothing else changes with its age (the draw loop at 0x4B7DB3 reads
 -- +0xAC each frame), so a rule may also shrink its particles as they come in: it then names them by a few exact
--- scales, one a step of the shrink. EMTweaks has no call for this yet; it belongs there, and this is the same list its particles
--- are in.
+-- scales, one a step of the shrink. This is the list EMTweaks' particles are in too.
 local GC_PARTICLES = 0x800740
-local PT_TYPE, PT_AGE, PT_POS, PT_VEL, PT_SCALE, PT_LIFE = 0x00, 0x04, 0x08, 0x54, 0xAC, 0xB4
+local PT_TYPE, PT_POS, PT_VEL, PT_SCALE, PT_LIFE = 0x00, 0x08, 0x54, 0xAC, 0xB4
 local NODE_VALUE = 8
 local MAX_PARTICLES = 6000                 -- the game keeps 5000 at most: a guard against a corrupt list
 local BLOCK = 65536
-local DEFAULT_STEP_MS, MS_PER_S = 20, 1000      -- the World's step, when the caller does not say
 
-M.particle_offsets = { list = GC_PARTICLES, type = PT_TYPE, age = PT_AGE, pos = PT_POS, vel = PT_VEL, scale = PT_SCALE, life = PT_LIFE }
+M.particle_offsets = { list = GC_PARTICLES, type = PT_TYPE, pos = PT_POS, vel = PT_VEL, scale = PT_SCALE, life = PT_LIFE }
 
 local rules = {}                            -- name -> { scale = float, life_ms =, target = {x, y, z} blocks, line =, half =,
                                             --          speed =, reach =, fade =, levels = }
@@ -639,18 +667,13 @@ end
 -- {x, y, z} (a unit vector) and half (blocks), the target is a segment through `target`, half long each way along `line`, and
 -- each particle flies to its own nearest point of it: particles above the segment come straight down onto it. With fade (blocks)
 -- and levels (2 or more), a particle nearer its target than `fade` shrinks in `levels` steps, in proportion to what is left of
--- the way, never growing back: scale * k / levels for the k-th step, the full scale the last. With drag (a share a second, no
--- target needed) each particle's velocity is multiplied by e^(-drag * dt) at every steer(dt_ms): it slows down.
--- Smoke (no target needed): with life_jitter (0 to 1) a particle's life is cut to life_ms times 1 less up to that share, at random,
--- so a puff does not vanish all at once; with shrink = true and levels (2 or more) a particle shrinks with its age, in proportion
--- to what is left of its life (the game draws a particle as a cube of its scale and nothing else fades it); with rise (blocks a
--- second squared) it is pushed up at every steer, so with drag it rises at rise / drag at most.
+-- the way, never growing back: scale * k / levels for the k-th step, the full scale the last.
 function M.rule(name, def)
   if rules[name] == nil and def ~= nil then rule_count = rule_count + 1 end
   if rules[name] ~= nil and def == nil then rule_count = rule_count - 1 end
   if def then
     def.tag = as_float(def.scale)
-    if (def.fade or def.shrink) and def.levels and def.levels >= 2 then
+    if def.fade and def.levels and def.levels >= 2 then
       def.level_tags = {}
       for k = 1, def.levels do def.level_tags[k] = as_float(def.scale * k / def.levels) end
     end
@@ -663,9 +686,8 @@ function M.has_rules() return rule_count > 0 end
 function M.clear_rules() rules, rule_count, tags = {}, 0, {} end
 
 -- Applies the rules to the live particles once. Returns how many particles a rule touched. Call it from the game's thread.
-function M.steer(dt_ms)
+function M.steer()
   if rule_count == 0 or not (kyubu and kyubu.symbol) then return 0 end
-  local dt_s = (dt_ms or DEFAULT_STEP_MS) / MS_PER_S
   local at = kyubu.symbol("cube::game_controller")
   local gc = at and ffi.cast("uint32_t*", at)[0] or 0
   if gc == 0 then return 0 end
@@ -680,17 +702,7 @@ function M.steer(dt_ms)
       local r = hit.rule
       touched = touched + 1
       local life = ffi.cast("int32_t*", p + PT_LIFE)
-      if r.life_ms and life[0] > r.life_ms then
-        local l = r.life_ms
-        if r.life_jitter then l = l * (1 - r.life_jitter * math.random()) end
-        life[0] = math.floor(l)
-      end
-      if r.shrink and hit.level and life[0] > 0 then
-        local left = 1 - ffi.cast("int32_t*", p + PT_AGE)[0] / life[0]
-        local want = math.ceil(r.levels * left)
-        if want < 1 then want = 1 end
-        if want < hit.level then scale_at[0] = r.level_tags[want] end
-      end
+      if r.life_ms and life[0] > r.life_ms then life[0] = r.life_ms end
       local t = r.target
       if t then
         local pos = ffi.cast("int64_t*", p + PT_POS)
@@ -718,15 +730,6 @@ function M.steer(dt_ms)
             if want < hit.level then scale_at[0] = r.level_tags[want] end
           end
         end
-      end
-      if r.drag then                        -- no target: the particle slows down, e to the minus drag a second
-        local vel = ffi.cast("float*", p + PT_VEL)
-        local k = math.exp(-r.drag * dt_s)
-        vel[0], vel[1], vel[2] = vel[0] * k, vel[1] * k, vel[2] * k
-      end
-      if r.rise then                        -- smoke: pushed up
-        local vel = ffi.cast("float*", p + PT_VEL)
-        vel[2] = vel[2] + r.rise * dt_s
       end
     end
     node = ffi.cast("uint32_t*", node)[0]
@@ -773,14 +776,18 @@ end
 
 -- `count` single particles at random points of an upright cylinder: within `radius` blocks of the axis through `centre` {x, y, z}
 -- (blocks) and from its z up to `height` blocks higher. Each starts at def.accel (blocks a second) plus `out` blocks a second away
--- from the axis, and the game's random `spreading` (def.spreading, 0 when not given) on top. def: type, scale, color, accel.
--- Returns how many were made.
+-- from the axis, and the game's random `spreading` (def.spreading, 0 when not given) on top. def: type, scale, color, accel, and
+-- the life and motion of M.burst. Returns how many were made.
 function M.scatter(def, centre, count, radius, height, out)
-  local api = interface(PARTICLES, "EmParticleApi*")
-  if not api then return 0 end
-  local d = ffi.new("EmParticleDef")
+  local api, d = nil, nil
+  if not moving(def) then
+    api = interface(PARTICLES, "EmParticleApi*")
+    if not api then return 0 end
+    d = ffi.new("EmParticleDef")
+  end
   local acc = def.accel or { 0, 0, 0 }
-  local one = { type = def.type, count = 1, scale = def.scale, spreading = def.spreading or 0, color = def.color, accel = { 0, 0, 0 } }
+  local one = { type = def.type, count = 1, scale = def.scale, spreading = def.spreading or 0, color = def.color, accel = { 0, 0, 0 },
+    life_ms = def.life_ms, life_jitter = def.life_jitter, scale_end = def.scale_end, drag = def.drag, rise = def.rise }
   local made = 0
   for _ = 1, count do
     local a = math.random() * 2 * math.pi
@@ -788,8 +795,13 @@ function M.scatter(def, centre, count, radius, height, out)
     local ca, sa = math.cos(a), math.sin(a)
     local push = out or 0
     one.accel[1], one.accel[2], one.accel[3] = acc[1] + ca * push, acc[2] + sa * push, acc[3]
-    fill_particle(d, one, { (centre[1] + ca * r) * BLOCK, (centre[2] + sa * r) * BLOCK, (centre[3] + (height or 0) * math.random()) * BLOCK })
-    if api.spawn(d) == 1 then made = made + 1 end
+    local at = { (centre[1] + ca * r) * BLOCK, (centre[2] + sa * r) * BLOCK, (centre[3] + (height or 0) * math.random()) * BLOCK }
+    if d then
+      fill_particle(d, one, at)
+      if api.spawn(d) == 1 then made = made + 1 end
+    elseif spawn_moving(one, at) then
+      made = made + 1
+    end
   end
   return made
 end

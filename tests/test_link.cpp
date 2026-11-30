@@ -1,5 +1,5 @@
 // lib/link: a joined game without channels (no join gate in force) runs no SkillsUnleashed ability, on the client or the server.
-// The loader's answer is faked by kyubu.channel.send; what stays unproved until a join replay: the loader's real KY_E_NO_REMOTE.
+// The loader's answer is faked by kyubu.channel.send; not covered here: the loader's real KY_E_NO_REMOTE.
 #include "doctest.h"
 
 #include "lua_harness.hpp"

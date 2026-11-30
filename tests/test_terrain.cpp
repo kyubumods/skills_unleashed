@@ -1,7 +1,7 @@
 // lib/terrain: the blocks come from kyubu.game.world_block when the
 // loader has it, on either host, and an unknown place (no loaded zone) counts as solid, as the game's own lookup answers there.
 // Without world_block (a loader older than API 1.4) there are no blocks, even when getBlock has a symbol. Not
-// decided here: the loader's walk (kyubu_tests) and the real blocks of a running game (probe world-block-*).
+// decided here: the loader's walk and the real blocks of a running game.
 #include "doctest.h"
 
 #include "lua_harness.hpp"

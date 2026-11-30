@@ -1,7 +1,7 @@
 // Ranger, Sniper: Bow of Light. The ability's callbacks and lib/bow's sites run
 // against a fake World: a player record large enough for the equipment and the cooldown map, a game controller that holds the
-// player and the key bytes, a projectile, and the hooks the stub records. What stays unproved until the ability is played: the
-// real sites with these registers on a real character (they were replayed only as dev-mod prototypes), the look, the sounds,
+// player and the key bytes, a projectile, and the hooks the stub records. Not covered here: the
+// real sites with these registers on a real character, the look, the sounds,
 // death and leaving the world with the bow in the hand, and multiplayer.
 #include "doctest.h"
 
@@ -39,6 +39,7 @@ function big_creature(id, x, y, z, hostile, hp)
   local small = creature(id, x, y, z, hostile, hp)
   local b = ffi.new("uint8_t[?]", 0x1500); keep[#keep + 1] = b
   local a = addr_of(b)
+  kyubu.game.grown(a, 0x1500)
   ffi.copy(ffi.cast("void*", a), ffi.cast("void*", small), 0x200)
   return a
 end
@@ -62,7 +63,12 @@ P = big_creature(1, 0, 0, 0, false, 100)
 SLOT = P + B.slot_right
 put8(SLOT, 3); put8(SLOT + 1, 8); put32(SLOT + B.item_mark, 7); put32(SLOT + B.item_level, 12)   -- the player's own boomerang
 putf(P + O.mp, 0.5)
-cd_node = int_map(P + O.cooldowns, NUMBER, 100000)
+cd_node = int_map(P + 0x139C, NUMBER, 100000)
+local record_cooldown = kyubu.game.ability_cooldown_set      -- the harness's, which keeps .cooldowns
+kyubu.game.ability_cooldown_set = function(h, number, ms)
+  ffi.cast("int32_t*", cd_node + 0x14)[0] = ms
+  return record_cooldown(h, number, ms)
+end
 function cooldown() return i32(cd_node + 0x14) end
 
 E1 = big_creature(10, 0, 8, 0, true, 500)
@@ -77,28 +83,8 @@ controller_cell = ffi.new("uint32_t[1]", GC)
 kyubu.symbols["cube::game_controller"] = addr_of(controller_cell)
 
 sounds = {}
-cb_sound = ffi.cast("void (__fastcall *)(void*, void*, uint32_t, const void*, float, float)", function(this, edx, id, pos, vol, pitch)
-  sounds[#sounds + 1] = { id = id, pitch = pitch }
-end)
-kyubu.symbols["play_sound"] = addr_of(cb_sound)
--- the sound engine at GameController+0x800714 (lib/sound): slot 7 loads a name (the game library's std::string: the text, then
--- its size at +16) and gives a handle, slot 6 plays a handle with a volume, a pan and a pitch. Both are thiscall: a fastcall with
--- an unused EDX takes the same registers and stack.
-own_sounds, loaded = {}, {}
-cb_load = ffi.cast("uint32_t (__fastcall *)(void*, void*, void*)", function(this, edx, s)
-  local p = ffi.cast("uint8_t*", s)
-  loaded[#loaded + 1] = ffi.string(p, ffi.cast("uint32_t*", p + 16)[0])
-  return #loaded
-end)
-cb_play = ffi.cast("void (__fastcall *)(void*, void*, uint32_t, float, float, float, uint32_t)",
-  function(this, edx, handle, volume, pan, pitch, zero)
-    own_sounds[#own_sounds + 1] = { name = loaded[handle], volume = volume, pitch = pitch }
-  end)
-engine_vt = ffi.new("uint32_t[8]")
-engine_vt[6], engine_vt[7] = addr_of(cb_play), addr_of(cb_load)
-engine = ffi.new("uint32_t[1]", addr_of(engine_vt))
-ffi.cast("uint32_t*", GC + 0x800714)[0] = addr_of(engine)
-ffi.cast("int32_t*", GC + 0x184)[0] = 100                -- the game's sound option
+kyubu.game.on_game_sound = function(id, o) sounds[#sounds + 1] = { id = id, pitch = o.pitch } end
+own_sounds = kyubu.game.own_sounds                       -- the mod's own sounds (sound_play)
 function own_count(name) local n = 0; for _, s in ipairs(own_sounds) do if s.name == name then n = n + 1 end end; return n end
 cb_stat = ffi.cast("float (__fastcall *)(void*)", function(p) return 10.0 end)
 kyubu.symbols["creature_damage"] = addr_of(cb_stat)
@@ -139,6 +125,12 @@ cb_ring = ffi.cast("int (*)(const EmParticleRingDef*)", function(d)
 end)
 pa_keep[0].spawn, pa_keep[0].spawn_ring = cb_burst, cb_ring
 kyubu.interfaces["emtweaks:particles"] = pa_keep
+-- the particles with their own life (the swirl, the puff) are made by the loader's particle_spawn
+kyubu.game.on_particle = function(p)
+  effects[#effects + 1] = { kind = "burst", count = p.count, x = p.pos[1] / 65536, y = p.pos[2] / 65536, z = p.pos[3] / 65536,
+                            white = p.color[1] == 1 and p.color[2] == 1 and p.color[3] == 1, scale = p.scale,
+                            life_ms = p.life_ms, drag = p.drag }
+end
 -- the ghost: what each call asked for, and which ghosts are alive
 ghosts, alive = {}, {}
 gh_keep = ffi.new("EmGhostApi[1]")
@@ -270,6 +262,7 @@ end
 function save_of(creature)
   local copy_b = ffi.new("uint8_t[?]", 0x1500); keep[#keep + 1] = copy_b
   local copy = addr_of(copy_b)
+  kyubu.game.grown(copy, 0x1500)
   ffi.copy(ffi.cast("void*", copy), ffi.cast("void*", creature), 0x1500)
   local args_b = ffi.new("uint32_t[8]"); keep[#keep + 1] = args_b
   local args = addr_of(args_b)
@@ -280,6 +273,7 @@ end
 -- the game queues its charge sound for `creature`: the sound action below the site's frame, at volume 1; the volume it is left with
 sound_b = ffi.new("uint8_t[?]", 0x1000)
 sound_frame = addr_of(sound_b) + 0x800
+kyubu.game.grown(sound_frame, 0x1000)
 function charge_sound_volume(creature)
   local at = sound_frame - B.charge_sound + B.sound_volume
   putf(at, 1)
@@ -302,7 +296,6 @@ TEST_CASE("sniper ability: the definition claims slot 4 of ranger/sniper and add
     CHECK(vm.truthy("def.icon_file == 'sniper.png' and def.anim == 'skills_unleashed:sniper'"));
     CHECK(vm.num("def.duration_ms") == 3200.0);
     CHECK(vm.num("def.cooldown_ms(1)") == 100000.0);
-    // covers: "We need to use the bow's edited model": a file of the mod, a whole .cub
     CHECK(vm.str("kyubu.model.added[1][2]") == "skills_unleashed-bow-of-light_edited.cub");
     vm.run(R"LUA(
       local f = io.open(kyubu.MOD_DIR .. "/assets/models/" .. kyubu.model.added[1][2], "rb")
@@ -325,18 +318,17 @@ TEST_CASE("sniper ability: the definition claims slot 4 of ranger/sniper and add
         CHECK_MESSAGE(vm.truthy(std::string("kyubu.hooks['") + site + "'] ~= nil"), site);
     }
     CHECK(vm.truthy("kyubu.handlers['sim.world_step'] ~= nil"));                  // the World steps: the loader's event
-    // the falling bow's two sites are gone with it
+    // no site of a falling bow is hooked
     CHECK(vm.truthy("kyubu.hooks['cube::GameController::lookListFillSite'] == nil"));
     CHECK(vm.truthy("kyubu.hooks['cube::GameController::lookListFilledSite'] == nil"));
     CHECK(vm.truthy("kyubu.fhooks['cube::World::hitCreature'] ~= nil"));
     CHECK(vm.truthy("kyubu.fhooks['ModelLoader::itemModel'] ~= nil"));                // the bow's look, from the start
     // Never detoured: the model getter is called for every part of every creature, and the autosave runs save_character on a
-    // worker thread with the World's lock (a Lua detour of it froze the game).
+    // worker thread with the World's lock (a Lua detour of it would freeze the game).
     CHECK(vm.truthy("kyubu.fhooks['ModelLoader::get'] == nil and kyubu.fhooks['save_character'] == nil"));
 }
 
 TEST_CASE("sniper ability: the summoning holds the mp and the cooldown, plays the spawn sound, and gives the bow at the take") {
-    // covers: "I still see the bow falling downwards from the old animation": no prop is asked for
     Vm vm;
     scene(vm);
     vm.run(R"LUA(
@@ -382,15 +374,11 @@ TEST_CASE("sniper ability: the summoning holds the mp and the cooldown, plays th
       world_step()
       steering_held = fx.has_rules()                       -- the motes' rule is dropped with the summoning
     )LUA");
-    // covers: "white particles will appear in a spawning rectangle a bit in front and above where the bow
-    // fades in. There white particles will fall slowly onto the bow until it is done materializing"
     CHECK(vm.num("#motes") == std::ceil((2150.0 - 460.0) / vm.num("T.motes_every_ms")) * vm.num("T.motes_count"));
     CHECK(vm.num("in_rect") == vm.num("#motes"));
     CHECK(vm.num("rect_length") == doctest::Approx(37 * vm.num("T.ghost_voxel")));   // as long as the bow (3 x 9 x 37 voxels)
     CHECK(vm.num("white_motes") == vm.num("#motes"));
     CHECK(vm.num("motes_end") == vm.num("#motes"));
-    // covers: "add in the bow appearing effect from EMTweaks' ghost": the bow's own model fades in from
-    // `spawn`, moved and made less see-through at every step, and goes in the step the real bow is put in the hand
     CHECK(vm.num("#spawned") == 0.0);                                    // nothing before `spawn`
     CHECK(vm.num("#ghost_calls('spawn')") == 1.0);
     CHECK(vm.truthy("ghosts[1].kind == 'spawn' and ghosts[1].alpha == 0 and ghosts[1].bytes == #files['skills_unleashed-bow-of-light_edited.cub']"));
@@ -425,7 +413,6 @@ TEST_CASE("sniper ability: the summoning holds the mp and the cooldown, plays th
 }
 
 TEST_CASE("sniper ability: the halo's ring and rays start at the press, the rays turn, and both fade out at the take") {
-    // covers: the white slow ring on top and the see-through rays that move slowly
     Vm vm;
     scene(vm);
     vm.run(R"LUA(
@@ -482,9 +469,6 @@ TEST_CASE("sniper ability: the halo's ring and rays start at the press, the rays
 }
 
 TEST_CASE("sniper ability: both buttons charge, the release is one straight arrow with the charge's damage") {
-    // covers: "M1 and M2 both start a charge", "the more MP is charged, the more damage"; "both the
-    // normal charge and the ability specific one are played at the same time" and "the vanilla sound gets its pitch from
-    // charging with MP"
     Vm vm;
     scene(vm);
     vm.run(R"LUA(
@@ -547,13 +531,11 @@ TEST_CASE("sniper ability: both buttons charge, the release is one straight arro
 }
 
 TEST_CASE("sniper ability: a near aim is levelled along the camera's heading, a far aim is the game's own") {
-    // covers: "when shooting an enemy at close range the arrow flies off in a random direction"
     // The camera is 8 blocks behind and 4 above the player, who is at the origin and looks north (+y).
     const char* camera = R"LUA(
       summon()
       set_mode(23)
-      cam = ffi.cast("int64_t*", GC + B.gc_camera)
-      cam[0], cam[1], cam[2] = 0, -8 * 65536, 4 * 65536
+      kyubu.game.camera = { eye = { 0, -8 * 65536, 4 * 65536 } }
       function shoot(rx, ry, rz, gx, gy, gz)               -- the aim (blocks from the player) and the game's own velocity
         putf(P + O.ray_hit, rx); putf(P + O.ray_hit + 4, ry); putf(P + O.ray_hit + 8, rz)
         local c, proj = shot_ctx(0)
@@ -587,7 +569,7 @@ TEST_CASE("sniper ability: a near aim is levelled along the camera's heading, a 
     Vm aside;
     scene(aside);
     aside.run(camera);
-    aside.run("cam[0] = -1 * 65536; shoot(-1, 1.5, 0, -55.47, 83.2, 0)");
+    aside.run("kyubu.game.camera.eye[1] = -1 * 65536; shoot(-1, 1.5, 0, -55.47, 83.2, 0)");
     CHECK(aside.truthy("vy > 0 and math.abs(vx / vy) < 0.1"));           // the game's own aim was 34 degrees to the left
     CHECK(aside.num("vz") == doctest::Approx(0.0));
 
@@ -595,13 +577,12 @@ TEST_CASE("sniper ability: a near aim is levelled along the camera's heading, a 
     Vm lost;
     scene(lost);
     lost.run(camera);
-    lost.run("cam[1] = -5000 * 65536; shoot(3, 4, 2, 55.7, 74.3, 37.1)");
+    lost.run("kyubu.game.camera.eye[2] = -5000 * 65536; shoot(3, 4, 2, 55.7, 74.3, 37.1)");
     CHECK(lost.num("vx / vy") == doctest::Approx(0.75));
     CHECK(lost.num("vz / math.sqrt(vx * vx + vy * vy)") == doctest::Approx(2.0 / lost.num("T.aim_near")));
 }
 
 TEST_CASE("sniper ability: the arrow goes on through creatures, hits each once, and ends at a surface with a puff") {
-    // covers: "pierces all of them", "hurts each once", "ends in a white puff"
     Vm vm;
     scene(vm);
     vm.run(R"LUA(
@@ -672,20 +653,19 @@ TEST_CASE("sniper ability: the arrow goes on through creatures, hits each once, 
     CHECK(vm.num("other_stopped") == 1.0);
     CHECK(vm.num("kind_drawn") == 0.0);
     CHECK(vm.num("kind_back") == 1.0);
-    // covers: "the arrow is not pure white": the white model, by its slot of this world
     CHECK(vm.num("model_mine") == double(0xB01700 + 2572));
     CHECK(vm.num("model_other") == double(0xA0));
     CHECK(vm.num("model_late") == double(0xA0));
     CHECK(vm.num("kind_end") == 0.0);
     CHECK(vm.num("count_of('burst') - puffs0") == 1.0);
     CHECK(vm.truthy("puff.white"));
+    CHECK(vm.truthy("puff.life_ms == T.puff_life_ms and puff.drag == T.puff_drag"));
     CHECK(vm.num("puff.count") == vm.num("T.puff.count"));
     CHECK_FALSE(vm.truthy("flying_after"));
     CHECK(vm.num("#kyubu.unhooked") == 0.0);                             // no hook is taken out or put in while the game runs
 }
 
 TEST_CASE("sniper ability: on a joined client the arrow flies but makes no hit: the server makes them") {
-    // covers: a hit is decided once
     Vm vm;
     scene(vm);
     vm.run(R"LUA(
@@ -693,12 +673,12 @@ TEST_CASE("sniper ability: on a joined client the arrow flies but makes no hit: 
       set_mode(23)
       kyubu.hooks["cube::World::bowShotSite"](shot_ctx(1))
       a = flying(0, 2, 0)
-      ffi.cast("uint8_t*", W + combat.offsets.joined)[0] = 1
+      fake_host.mode = "remote_client"
       kyubu.hooks["cube::World::projectileUpdateSite"]({ edi = a })
       passed = 0
       r1 = hit_through(E1)
       r2 = hit_through(E2)
-      ffi.cast("uint8_t*", W + combat.offsets.joined)[0] = 0
+      fake_host.mode = "local"
     )LUA");
     CHECK(vm.num("r1") == 0.0);
     CHECK(vm.num("r2") == 0.0);
@@ -708,7 +688,6 @@ TEST_CASE("sniper ability: on a joined client the arrow flies but makes no hit: 
 }
 
 TEST_CASE("sniper ability: after the shot the own weapon is back and only then the cooldown runs") {
-    // covers: "After the shot ... the bow is gone, the own weapon is back, and only then the cooldown (100 s) runs"
     Vm vm;
     scene(vm);
     vm.run(R"LUA(
@@ -769,7 +748,6 @@ TEST_CASE("sniper ability: 15 s without a shot take the bow away; a broken-off s
 }
 
 TEST_CASE("sniper ability: the quiver is not drawn on a creature that holds the bow of the mod") {
-    // covers: "hide the quiver while the bow is active"
     Vm vm;
     scene(vm);
     vm.run(R"LUA(
@@ -804,8 +782,6 @@ TEST_CASE("sniper ability: the quiver is not drawn on a creature that holds the 
 }
 
 TEST_CASE("sniper ability: the bow gives a white light at its point while it is held, and the player glows for glow_ms after") {
-    // covers: "the bow uses the light API like the fire circle, and the player glows in white for a bit"; no
-    // lantern: the lamp bit 0x200 of the creature's flags is never set
     Vm vm;
     scene(vm);
     vm.run(R"LUA(
@@ -917,8 +893,6 @@ TEST_CASE("sniper ability: an empty hand gets a bow and is empty again; an item 
 }
 
 TEST_CASE("sniper ability: the arrow is the game's own made pure white; the bow is the mod's file, no copy") {
-    // covers: "it should just be the regular bow but pure white" for the arrow, and "We need to use the
-    // bow's edited model": a provider would only be asked when no file has the key
     Vm vm;
     scene(vm);
     vm.run(R"LUA(
@@ -996,7 +970,6 @@ TEST_CASE("sniper ability: the steered particles fly in to their target and end 
 }
 
 TEST_CASE("sniper ability: the summoning slows the player to a third; with the bow they walk at full speed") {
-    // covers: "1/3 speed", "only while in summoning animation"
     Vm vm;
     scene(vm);
     vm.run(R"LUA(
@@ -1027,8 +1000,6 @@ TEST_CASE("sniper ability: the summoning slows the player to a third; with the b
 }
 
 TEST_CASE("sniper ability: the bow cannot be taken out of the hand; one that left anyway is put right where it is") {
-    // covers: "The player can unequip the bow causing them to disrupt the ability and gain the bow in their
-    // inventory" and "Make the bow physically unequitable"
     Vm vm;
     scene(vm);
     vm.run(R"LUA(
@@ -1069,7 +1040,6 @@ TEST_CASE("sniper ability: the bow cannot be taken out of the hand; one that lef
 }
 
 TEST_CASE("sniper ability: a death ends the bow at once without a World step; a stray bow is put right until the world is left") {
-    // covers: "if the player dies while having the bow of light, the bow persists after effect is over"
     Vm vm;
     scene(vm);
     vm.run(R"LUA(
@@ -1102,7 +1072,6 @@ TEST_CASE("sniper ability: a death ends the bow at once without a World step; a 
 }
 
 TEST_CASE("sniper ability: a bystander sees another player's halo, spawn sound, charge and arrow of light, and makes no hit") {
-    // covers: the watch callbacks and lib/bow's watched arrow; the 2026-11-09 two-PC play: a bystander saw a bare bow and a fireball
     Vm vm;
     scene(vm);
     vm.run(R"LUA(

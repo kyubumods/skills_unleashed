@@ -3,7 +3,7 @@
        lib/tooltip.lua puts at index 9 of the World's skill-name map. The skill box has a fixed height that
        the longest vanilla text fits (about 18 rows): keep a text shorter than that, the numbers included.
        The @names are the game's own placeholders, used as carriers for this mod's numbers (logic.tooltip_values): the
-       engine left a name of the mod's own blank. -->
+       engine leaves a name of the mod's own blank. -->
 
   <speech key="description:AbilityUppercut">
     [Uppercut $stress]

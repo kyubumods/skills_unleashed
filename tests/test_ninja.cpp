@@ -1,7 +1,7 @@
 // Rogue, Ninja: Flash Bomb. Decided here: the tuning block and its numbers,
 // the clip by ground or air, true stealth's length by rank, the bomb's lean with the camera, its flight (a creature stops it before
 // the ground, it does not pass through one, it runs out of time), who the blast hurts and stuns, the damage, the player's push, and
-// how true stealth ends. Not decided without the game: the threat write, the scan cut and the stealth look (probe ninja-scan-skip),
+// how true stealth ends. Not decided without the game: the threat write, the scan cut and the stealth look,
 // the clips, the effects, the sound, multiplayer.
 #include "doctest.h"
 

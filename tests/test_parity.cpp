@@ -38,8 +38,6 @@ end)
 kyubu.symbols["cube::World::applyHit"] = addr_of(cb_apply)
 cb_stat = ffi.cast("float (__fastcall *)(void*)", function(p) return 2.0 end)
 kyubu.symbols["creature_damage"] = addr_of(cb_stat)
-cb_sound = ffi.cast("void (__fastcall *)(void*, void*, uint32_t, const void*, float, float)", function() end)
-kyubu.symbols["play_sound"] = addr_of(cb_sound)
 controller_cell = ffi.new("uint32_t[1]", 0xC0DE)
 kyubu.symbols["cube::game_controller"] = addr_of(controller_cell)
 

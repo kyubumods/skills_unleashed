@@ -4,7 +4,7 @@
 // stealth). A third run, the same client joined, gives the event. The hits (attacker, target, damage, stun, step), the threat writes,
 // the scan cut, the end of true stealth and the erase must be the same on both; the server tells the start and the end to the
 // clients. Not here: the ghost, flash, smoke and sound (client only), the jump and the kick (the client's own player), the real
-// threat map and ground (stood in on both sides), and the replay on Server.exe.
+// threat map and ground (stood in on both sides), and a game on Server.exe.
 #include "doctest.h"
 
 #include "fake_world.hpp"
@@ -66,6 +66,7 @@ function big(id, x, y, z, hostile, w, h)
   local small = creature(id, x, y, z, hostile, 50)
   local b = ffi.new("uint8_t[?]", 0x1600); keep[#keep + 1] = b
   local a = addr_of(b)
+  kyubu.game.grown(a, 0x1600)
   ffi.copy(ffi.cast("void*", a), ffi.cast("void*", small), 0x200)
   ffi.cast("float*", a + 0x80)[0], ffi.cast("float*", a + 0x84)[0], ffi.cast("float*", a + 0x88)[0] = w, w, h
   return a

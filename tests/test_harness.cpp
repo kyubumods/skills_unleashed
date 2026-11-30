@@ -1,6 +1,5 @@
 // The mechanism of the unit tests of SkillsUnleashed: a LuaJIT, the mod's sources
-// on its require path, a recording `kyubu`. No game is needed. Each TEST_CASE names the spec scenario it checks.
-// Build and run: RECIPES.md, "Tests of skills_unleashed".
+// on its require path, a recording `kyubu`. No game is needed. Build and run the target skills_unleashed_tests.
 #define DOCTEST_CONFIG_IMPLEMENT_WITH_MAIN
 #include "doctest.h"
 
@@ -33,7 +32,6 @@ TEST_CASE("harness: the kyubu stub records what a module logs and defines") {
 }
 
 TEST_CASE("harness: the entry module registers on lifecycle.register and defines exactly the enabled abilities") {
-    // covers: skills-unleashed-mod/Partial delivery: Two of eight finished (nothing but the enabled ones is defined)
     Vm vm;
     vm.run("main = require('skills_unleashed.main')");
     CHECK(vm.num("#kyubu.handlers['lifecycle.register']") == 1.0);
@@ -49,7 +47,6 @@ TEST_CASE("harness: the entry module warns and does not raise on a Kyubu without
 }
 
 TEST_CASE("bundle: the generated scripts/common.lua and client.lua run under the stub and registers like the sources") {
-    // covers: skills-unleashed-mod/One generated script: the bundle as the loader runs it
     Vm vm;
     vm.run("dofile(kyubu.MOD_DIR .. '/scripts/common.lua'); dofile(kyubu.MOD_DIR .. '/scripts/client.lua')");   // the loader's order
     CHECK(vm.num("#kyubu.handlers['lifecycle.register']") == 1.0);

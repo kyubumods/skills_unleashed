@@ -9,9 +9,9 @@
 -- server's pick (logic.pick_target from the event's `from` and `aim`, on the server's monsters and its own immunities).
 --
 -- The taunt is the server's: every World step the taunter's id is written with threat_value into the monster's threat map; at its end
--- the map gets back what it held. A taunted monster's hits on its taunter are cut at Server.exe's hitListSite twin (lib/sites on_hit),
+-- the map gets back what it held. A taunted monster's hits on its taunter are cut at combat.hit (lib/sites on_hit),
 -- before the hit goes into the step output, so the hit packet the joined client applies carries the cut damage: the client does not
--- cut again. A hit between the two, either way, is an engagement (the players' hits reach the server's hitDamageSite).
+-- cut again. A hit between the two, either way, is an engagement (the players' hits reach the server's combat.hit_applied).
 -- The start and the end are told to every joined client on skills_unleashed:world (lib/world_events): `taunt_on { target, by,
 -- ms }`, `taunt_off { target, by, why }`; caster and bystanders draw the tint and the bolts from them.
 --
@@ -89,8 +89,9 @@ local function tick(step)
 end
 
 -- lib/sites on_hit: an engagement keeps the taunt; a taunted monster's hit on its taunter is cut.
-local function on_hit(attacker, victim, damage)
+local function on_hit(attacker, victim, damage, writable)
   logic.on_hit(state, attacker, victim)
+  if writable == false then return nil end
   local cut, was = logic.scale_damage(block, state, attacker, victim, damage)
   if not was then return nil end
   kyubu.info(("skills_unleashed: server: guardian: a hit of creature %d on player %d was cut, %.2f to %.2f"):format(attacker,

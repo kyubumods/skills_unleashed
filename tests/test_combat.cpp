@@ -1,8 +1,7 @@
 // lib/combat.lua against a fake World built in memory. The test
 // process is 32 bit like the game, so the code reads real pointers: a std::map-shaped tree of creature nodes, creature
 // records at the game's offsets, and a World with a joined flag and a player. The World steps and the hits are the loader's
-// (sim.world_step and kyubu.game.hit, API 1.4), stood in by fake_world.hpp; their game side is the loader's (kyubu_tests and the
-// probes world-step-hit-client and -server).
+// (sim.world_step and kyubu.game.hit, API 1.4), stood in by fake_world.hpp; their game side is the loader's.
 #include "doctest.h"
 
 #include "fake_world.hpp"
@@ -71,11 +70,10 @@ TEST_CASE("combat: a launch writes the velocity, a push the extra velocity, and 
 }
 
 TEST_CASE("combat: a hit cannot be made on a joined client or without the loader's hit, and says why once") {
-    // covers: skills-unleashed-mod/Limits are stated: A joined client
     Vm vm;
     vm.run(kFakeWorld);
-    vm.run("p = creature(1, 0, 0, 0, false, 100); wj = world_of({ p }, p, true); wl = world_of({ p }, p, false)");
-    vm.run("ok1, why1 = combat.can_hit(wj); ok2, why2 = combat.can_hit(wj); ok3 = combat.can_hit(wl)");
+    vm.run("p = creature(1, 0, 0, 0, false, 100); world_of({ p }, p, true)");
+    vm.run("ok1, why1 = combat.can_hit(); ok2, why2 = combat.can_hit(); world_of({ p }, p, false); ok3 = combat.can_hit()");
     CHECK(vm.truthy("ok1 == false and why1 == 'joined' and ok2 == false"));
     CHECK(vm.truthy("ok3 == true"));
     vm.run("kyubu.game.hit = nil; ok4, why4 = combat.can_hit(wl); ok5 = combat.can_hit(wl); ready = combat.init()");
@@ -84,7 +82,6 @@ TEST_CASE("combat: a hit cannot be made on a joined client or without the loader
 }
 
 TEST_CASE("combat: a hit is one kyubu.game.hit with the two creatures' handles, the damage, the exact stun and the magic flag") {
-    // covers: no applyHit, hitCreature, frame offset or second hit of its own
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(R"LUA(
@@ -112,73 +109,73 @@ TEST_CASE("combat: a hit is one kyubu.game.hit with the two creatures' handles, 
     CHECK(vm.truthy("next(kyubu.hooks) == nil"));      // nothing hooked for a hit
 }
 
-TEST_CASE("combat: hit_through adds what the target's resistance (armor) takes off, so the game's subtraction leaves the damage") {
-    // covers: the 2026-11-09 two-PC play: the Fire Circle's ticks (about 3) were taken whole by a level-45 monster's resistance
+TEST_CASE("combat: hit_through asks the loader to leave the target's armor and resistance out") {
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(R"LUA(
-      res = ffi.cast("float (__fastcall *)(void*)", function(c) return 7.5 end)
-      arm = ffi.cast("float (__fastcall *)(void*)", function(c) return 2.0 end)
-      kyubu.symbols["cube::Creature::resistance"] = tonumber(ffi.cast("uint32_t", res))
-      kyubu.symbols["cube::Creature::armor"] = tonumber(ffi.cast("uint32_t", arm))
-      assert(combat.init())
+      combat.init()
       t = creature(42, 2, 3, 4, true, 50)
       combat.hit_through(1, t, 3, 0, true)
       combat.hit_through(1, t, 3, 0)
       combat.hit(1, t, 3, 0, true)
     )LUA");
     REQUIRE(vm.num("#loader_hits") == 3.0);
-    CHECK(vm.num("loader_hits[1].damage") == doctest::Approx(10.5));
-    CHECK(vm.truthy("loader_hits[1].magic == true"));
-    CHECK(vm.num("loader_hits[2].damage") == doctest::Approx(5.0));
-    CHECK(vm.num("loader_hits[3].damage") == doctest::Approx(3.0));   // a plain hit is left as it is
+    CHECK(vm.truthy("loader_hits[1].damage == 3 and loader_hits[1].magic and loader_hits[1].ignore_defense"));
+    CHECK(vm.truthy("loader_hits[2].damage == 3 and not loader_hits[2].magic and loader_hits[2].ignore_defense"));
+    CHECK(vm.truthy("loader_hits[3].damage == 3 and not loader_hits[3].ignore_defense"));   // a plain hit
 }
 
-TEST_CASE("combat: without the armor and resistance symbols hit_through is a plain hit, said once") {
+TEST_CASE("combat: a sound is sound_play_game with a place in world units, and a refusal is said once") {
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(R"LUA(
-      combat.init()
-      t = creature(42, 2, 3, 4, true, 50)
-      combat.hit_through(1, t, 3, 0, true)
-      combat.hit_through(1, t, 3, 0, true)
-    )LUA");
-    CHECK(vm.num("loader_hits[1].damage") == doctest::Approx(3.0));
-    CHECK(vm.num("kyubu.log_count('warn')") == 1.0);
-}
-
-TEST_CASE("combat: a sound is play_sound(controller, id, position in world units, volume 1, pitch 1) and is skipped without symbols") {
-    Vm vm;
-    vm.run(kFakeWorld);
-    vm.run(R"LUA(
-      combat.init()
-      none = combat.play_sound(0, 1, 2, 3)               -- no symbols: nothing happens, one warning
-      none_again = combat.play_sound(0, 1, 2, 3)
-      seen = {}
-      cb_sound = ffi.cast("void (__fastcall *)(void*, void*, uint32_t, const void*, float, float)", function(this, edx, id, pos, vol, pitch)
-        local p = ffi.cast("const int64_t*", pos)
-        seen[#seen + 1] = { this = tonumber(ffi.cast("uint32_t", this)), id = id, x = tonumber(p[0]), y = tonumber(p[1]), z = tonumber(p[2]),
-                            vol = vol, pitch = pitch }
-      end)
-      cell = ffi.new("uint32_t[1]", 0xC0DE)
-      kyubu.symbols["play_sound"] = tonumber(ffi.cast("uint32_t", ffi.cast("void*", cb_sound)))
-      kyubu.symbols["cube::game_controller"] = tonumber(ffi.cast("uint32_t", ffi.cast("void*", cell)))
       combat.init()
       played = combat.play_sound(11, 2, -3, 4.5)
-      cell[0] = 0                                          -- no controller yet (the title screen): nothing is played
-      skipped = combat.play_sound(11, 2, -3, 4.5)
+      kyubu.game.sound_play_game = function() return nil, "no sound engine" end
+      refused = combat.play_sound(11, 2, -3, 4.5)
+      refused_again = combat.play_sound(11, 2, -3, 4.5)
     )LUA");
-    CHECK(vm.truthy("none == false and none_again == false"));
-    CHECK(vm.num("kyubu.log_count('warn')") == 1.0);   // no sound, once
-    CHECK(vm.truthy("played == true and skipped == false"));
-    REQUIRE(vm.num("#seen") == 1.0);
-    CHECK(vm.num("seen[1].this") == 0xC0DE);
-    CHECK(vm.num("seen[1].id") == 11.0);
-    CHECK(vm.num("seen[1].x") == 2.0 * 65536.0);
-    CHECK(vm.num("seen[1].y") == -3.0 * 65536.0);
-    CHECK(vm.num("seen[1].z") == 4.5 * 65536.0);
-    CHECK(vm.num("seen[1].vol") == 1.0);
-    CHECK(vm.num("seen[1].pitch") == 1.0);
+    CHECK(vm.truthy("played == true and refused == false and refused_again == false"));
+    CHECK(vm.num("kyubu.log_count('warn')") == 1.0);
+    REQUIRE(vm.num("#kyubu.game.game_sounds") == 1.0);
+    CHECK(vm.num("kyubu.game.game_sounds[1].id") == 11.0);
+    CHECK(vm.num("kyubu.game.game_sounds[1].opts.pos[1]") == 2.0 * 65536.0);
+    CHECK(vm.num("kyubu.game.game_sounds[1].opts.pos[2]") == -3.0 * 65536.0);
+    CHECK(vm.num("kyubu.game.game_sounds[1].opts.pos[3]") == 4.5 * 65536.0);
+    CHECK(vm.num("kyubu.game.game_sounds[1].opts.volume") == 1.0);
+    CHECK(vm.num("kyubu.game.game_sounds[1].opts.pitch") == 1.0);
+}
+
+TEST_CASE("combat: a client side's writes to a monster go to its server VM, which takes them from the local client alone") {
+    Vm vm;
+    vm.run(kFakeWorld);
+    vm.run(R"LUA(
+      combat.init()
+      kyubu.side = "client"
+      m = creature(30, 0, 0, 0, true, 50, 0x1500)
+      kyubu.game.client_owns = m                             -- (only to show what the handler writes)
+      kyubu.channel.send = function(name, to, msg) sent = { name = name, to = to, msg = msg }; return true end
+      ok = combat.flash(m)
+    )LUA");
+    CHECK(vm.truthy("ok == true and sent.name == 'skills_unleashed:creature' and sent.to == kyubu.channel.SERVER"));
+    CHECK(vm.truthy("sent.msg.op == 'flash' and sent.msg.id == 30 and sent.msg.value == 1"));
+    CHECK(vm.truthy("ffi.cast('float*', m + 0x1184)[0] == 0"));               // nothing written on this side
+    vm.run(R"LUA(
+      combat._on_message(2, sent.msg)                        -- a joined player's connection
+      refused = ffi.cast('float*', m + 0x1184)[0] == 0
+      combat._on_message(kyubu.channel.LOCAL_CLIENT, { op = "flash", id = 30, value = 0/0 })
+      combat._on_message(kyubu.channel.LOCAL_CLIENT, { op = "hp", id = 30, value = 1 })
+      still = ffi.cast('float*', m + 0x1184)[0] == 0
+      combat._on_message(kyubu.channel.LOCAL_CLIENT, sent.msg)
+    )LUA");
+    CHECK(vm.truthy("refused and still"));
+    CHECK(vm.truthy("ffi.cast('float*', m + 0x1184)[0] == 1.0"));
+    vm.run(R"LUA(
+      sent = nil
+      kyubu.host = function() return { host = "client", mode = "remote_client" } end
+      joined, why = combat.set_threat(m, 1, 5)
+    )LUA");
+    CHECK(vm.truthy("joined == false and why == 'joined' and sent == nil"));   // the monster is the server's
 }
 
 TEST_CASE("combat: one event serves every ability: deferred calls run once, every() in each step") {
@@ -217,23 +214,6 @@ TEST_CASE("combat: a failing deferred call is logged and does not stop the other
     CHECK(vm.num("kyubu.log_count('warn')") == 1.0);
 }
 
-TEST_CASE("combat: the top threat is the largest value, a tie goes to the later key, an empty map gives 0") {
-    // covers: the taunt reads the target the way cube::Creature::topThreat does (mapping/atlas/ai.md, "Target choice")
-    Vm vm;
-    vm.run(kFakeWorld);
-    vm.run(kFakeThreat);
-    vm.run("m0 = threat_creature(10, {}); id0, v0 = combat.top_threat(m0)");
-    CHECK(vm.num("id0") == 0.0);
-    CHECK(vm.num("v0") == 0.0);
-    vm.run("m1 = threat_creature(11, { {1, 4.5}, {-7, 9.25}, {30, 2.0} }); id1, v1 = combat.top_threat(m1)");
-    CHECK(vm.num("id1") == -7.0);
-    CHECK(vm.num("v1") == 9.25);
-    vm.run("m2 = threat_creature(12, { {5, 3.0}, {9, 3.0}, {2, 3.0} }); id2 = combat.top_threat(m2)");
-    CHECK(vm.num("id2") == 9.0);                 // equal values: the later key, as the game's `<=` walk
-    vm.run("m3 = threat_creature(13, { {0, 99.0}, {4, 1.0} }); id3 = combat.top_threat(m3)");
-    CHECK(vm.num("id3") == 4.0);                 // key 0 is not an attacker
-}
-
 TEST_CASE("combat: the threat held for an id is read, 0 when the entry is missing") {
     Vm vm;
     vm.run(kFakeWorld);
@@ -245,7 +225,6 @@ TEST_CASE("combat: the threat held for an id is read, 0 when the entry is missin
 }
 
 TEST_CASE("combat: forget_threat erases an entry at most the bound through creature_map_erase, and keeps a larger one") {
-    // covers: the Ninja's true stealth erases the entries it held below 0, so no monster keeps the player afterwards
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kFakeThreat);
@@ -276,14 +255,14 @@ TEST_CASE("combat: forget_threat erases an entry at most the bound through creat
     CHECK(vm.truthy("erased[1].map == m + combat.offsets.threat"));
 }
 
-TEST_CASE("combat: set_threat writes through creature_map_slot with the id as a signed 64-bit key, and says why once when it cannot") {
+TEST_CASE("combat: set_threat writes through creature_map_slot with the id as a signed 64-bit key, and says why when it cannot") {
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kFakeThreat);
     vm.run(R"LUA(
       combat.init()
       m = threat_creature(30, { {1, 2.0} })
-      none, why = combat.set_threat(m, 1, 1e7)              -- no symbol yet
+      none, why = combat.set_threat(m, 1, 1e7)              -- the loader refuses: nothing there to write with
       combat.set_threat(m, 1, 1e7)
       -- the game's creature_map_slot: thiscall(map, id*) -> the address of the value; the fake finds the node by key
       calls = {}
@@ -304,16 +283,13 @@ TEST_CASE("combat: set_threat writes through creature_map_slot with the id as a 
       ok = combat.set_threat(m, 1, 1e7)
       missing, why_missing = combat.set_threat(m, -5, 1.0)
     )LUA");
-    CHECK(vm.truthy("none == false and why == 'no symbol'"));
+    CHECK(vm.truthy("none == false and why == 'no creature_map_slot in this test'"));
     CHECK(vm.num("kyubu.log_count('warn')") >= 1.0);
     CHECK(vm.truthy("ok == true"));
     CHECK(vm.num("combat.threat_of(m, 1)") == 1.0e7);
     CHECK(vm.num("calls[1].id") == 1.0);
     CHECK(vm.truthy("calls[1].map == m + combat.offsets.threat"));
     CHECK(vm.truthy("missing == false and why_missing == 'no slot'"));
-    vm.run("top, v = combat.top_threat(m)");
-    CHECK(vm.num("top") == 1.0);                 // the written entry is the target
-    CHECK(vm.num("v") == 1.0e7);
 }
 
 TEST_CASE("combat: the aim is the creature's position plus ray_hit, and nil when it holds nothing or no number") {
@@ -362,6 +338,7 @@ TEST_CASE("snare: an unstoppable creature cannot be snared") {
       snare = require("skills_unleashed.lib.snare")
       local b = ffi.new("uint8_t[?]", 0x1600); keep[#keep + 1] = b
       z = tonumber(ffi.cast("uint32_t", ffi.cast("void*", b)))
+      kyubu.game.grown(z, 0x1600)
       ffi.cast("int64_t*", z + 0x08)[0] = 60
       kyubu.game.unstoppable[60] = true
       can = snare.can_snare(60)
@@ -382,9 +359,10 @@ TEST_CASE("combat on Server.exe: a World with no player is the server's, a creat
       kyubu.side = "server"
       assert(combat.init())
       remote = creature(7, 0, 0, 0, false, 100); t = creature(42, 2, 3, 4, true, 50)
-      w = world_of({ remote, t }, 0, false)             -- no local player, not joined
       wc = world_of({ remote, t }, remote, false)       -- a client's World
-      srv, cli = combat.is_server(w), combat.is_server(wc)
+      cli = combat.is_server()
+      w = world_of({ remote, t }, 0, false)             -- no local player, not joined
+      srv = combat.is_server()
       found, missing = combat.find(w, 7), combat.find(w, 99)
       ok = combat.can_hit(w)
       combat.hit(7, t, 12.5, 0)
@@ -398,7 +376,6 @@ TEST_CASE("combat on Server.exe: a World with no player is the server's, a creat
 }
 
 TEST_CASE("combat: without sim.world_step nothing is hooked in its place, and it is said once") {
-    // covers: the abilityDispatchSite hook is gone
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(R"LUA(
@@ -412,7 +389,6 @@ TEST_CASE("combat: without sim.world_step nothing is hooked in its place, and it
 }
 
 TEST_CASE("combat: with the loader's sim.world_step, steps come from the event and a hit is kyubu.game.hit with the exact stun") {
-    // covers: lib/combat on the event; the in-game check is replay server-berserker-0720
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(R"LUA(

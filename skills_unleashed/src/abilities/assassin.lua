@@ -2,7 +2,7 @@
 -- The numbers are in lib/tuning.lua (`assassin`), the rules in logic/assassin.lua; this module is the callbacks and the game's side.
 --
 --   on_start   the player stands still until the clip ends (2000 ms); the aura (black ash, two
---              EMTweaks ghosts of models-src/make_assassin_ash.py) turns round the feet from 60 to 1350 ms
+--              EMTweaks ghosts of the ash model) turns round the feet from 60 to 1350 ms
 --   `smoke`    (500 ms) the target is fixed where the player looks (lib/combat aim, capped at 30 blocks), the clones' clip is chosen
 --              by the player's weapon (fists punch, a longsword slashes up, daggers thrust from the hips), and small black and grey
 --              particles rise and shrink away there until the last clone has passed
@@ -11,7 +11,8 @@
 --              through the target to the opposite corner in 340 ms with afterimages behind it and black specks shed on the way,
 --              then sliding to a stop as it fades, with a little dust
 --   every step (combat.every, also after the ability is over): the clones move; a clone that hits something plays its weapon's hit sound once; every hostile creature a clone's box touches (the player's size plus half a block each way, swept
---              along the step, through walls) takes 10 times the damage stat from that clone, once, with no stun and no knockback.
+--              along the step, through walls) takes `damage_mult` (tuning) times the damage stat from that clone, once, with no stun
+--              and no knockback.
 -- The shadows are drawn whether or not the player is stealthed (lib/shadow hooks both of render's passes).
 -- A joined client draws the clones and plays their hit sounds, and applies no hit (lib/combat is_joined): the damage is the
 -- server's (server/assassin.lua). At
@@ -36,7 +37,6 @@ local M = {}
 local ID = "skills_unleashed:assassin"
 local SPEC = "assassin"
 local TEXT_NAME = "AbilityShadowStrike"   -- the dictionary suffix: assets/text/dict_en.xml has description: and details: of it
-local RULE_PREFIX = "assassin_"           -- lib/fx's rules, one per particle kind
 
 local block = nil
 local cast = nil                  -- logic's cast under way (from `smoke` until the last clone has faded)
@@ -47,7 +47,6 @@ local ash = {}                    -- the two ghost ids of the aura
 local clip_modes = {}             -- clone clip key -> the ability number whose clip it is (nil: the shadows wear the player's pose)
 local keys = {}                   -- clone name -> { [0] = the clone's shadow key, [k] = its k-th afterimage's }
 local watched = {}                -- another player's id -> { cast, world, ms (the run's time, the server's at the event) }
-local steer_ms = 0                -- how long the particle rules stay
 local ready = false
 
 local warned = {}
@@ -66,30 +65,11 @@ end
 
 -- ---- the particles ---------------------------------------------------------------------------------------------------------
 
-local function rules_on()
-  for _, name in ipairs(logic.particle_kinds(block)) do fx.rule(RULE_PREFIX .. name, logic.particle_rule(block, name)) end
-end
-
-local function rules_off()
-  for _, name in ipairs(logic.particle_kinds(block)) do fx.rule(RULE_PREFIX .. name, nil) end
-end
-
 -- Particles of one tuning list round the bottom point (x, y, z) of a body `height` tall moving at `vel` (nil: still).
 local function scatter(list, x, y, z, height, vel)
   for _, s in ipairs(logic.spawns(block, list, { x = x, y = y, z = z }, height, vel)) do
     fx.scatter(s.def, s.centre, s.count, s.radius, s.height, s.out)
   end
-  steer_ms = block.steer_linger_ms
-end
-
-local function keep_steering(step)
-  if steer_ms <= 0 then return end
-  steer_ms = steer_ms - step.dt
-  if steer_ms <= 0 then
-    rules_off()
-    return
-  end
-  fx.steer(step.dt)
 end
 
 -- ---- the aura --------------------------------------------------------------------------------------------------------------
@@ -188,7 +168,6 @@ local function fix_target(step)
     { half_width = combat.half_width(p), height = combat.height(p) }, logic.clip_for(block, weapon))
   cast_world = step.world
   logic.start_smoke(cast)
-  rules_on()
   if combat.is_joined(step.world) then
     channel.send(logic.EVENT_STRIKE, { target = { x = target.x, y = target.y, z = target.z }, from = { x = x, y = y } })
   end
@@ -279,7 +258,6 @@ end
 local function tick(step)
   shadow.set_player(step.player)
   if ability_ms then ash_step(step.player) end
-  keep_steering(step)
   watch_step(step)
   if not cast then return end
   if cast_world ~= step.world then
@@ -308,7 +286,6 @@ local function on_strike_event(step, ev)
   local c = logic.new_cast(block, { x = ev.target.x, y = ev.target.y, z = ev.target.z }, { x = ev.from.x, y = ev.from.y },
     { x = fx_, y = fy }, { half_width = combat.half_width(owner), height = combat.height(owner) }, clip)
   logic.start_smoke(c)
-  rules_on()
   local ox, oy, oz = combat.position(owner)
   combat.play_sound(block.cast_sound, ox, oy, oz, block.cast_volume)   -- the swirl, which their client played at its start
   watched[ev.owner] = { cast = c, world = step.world, ms = ev.ms }
@@ -357,8 +334,6 @@ local function forget()
   for id in pairs(watched) do drop_watched(id) end
   shadow.clear()
   ability_ms = nil
-  if steer_ms > 0 then rules_off() end
-  steer_ms = 0
 end
 
 local function on_start(ctx)

@@ -14,8 +14,8 @@
 --
 -- The bow is in the hand when the server's copy of the player holds the marked bow (the client's swap at the clip's `catch`, sent with
 -- the player's equipment), not after a copied clip time. The held time is the server's own clock, hold_ms and shot_late_ms.
--- Not seen in play: the caster sees no damage number of its own arrow (the game's hit names the caster as attacker, and a client skips
--- those); the game's step also gives the shooter mana for an unpowered arrow, on the server's copy, which the client's next update
+-- The caster sees no damage number of its own arrow (the game's hit names the caster as attacker, and a client skips those).
+-- The game's step also gives the shooter mana for an unpowered arrow, on the server's copy, which the client's next update
 -- overwrites.
 local ffi = require("ffi")
 local tuning = require("skills_unleashed.lib.tuning")

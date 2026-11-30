@@ -10,8 +10,8 @@
 --              a snare ends the chains fade with drops (or go at once if the creature is gone). A creature that is snared already, or
 --              that was snared in the last 10 s (by this or by a trap), is passed over.
 --
--- The player walks through the whole ability at full speed: the game halves a walk's cap while an ability runs (probe
--- ability-walk-speed), and lib/sites on_walk keeps it whole from on_start until the game's lock after on_end is over.
+-- The player walks through the whole ability at full speed: the game halves a walk's cap while an ability runs, and
+-- lib/sites on_walk keeps it whole from on_start until the game's lock after on_end is over.
 -- A joined client applies nothing: the monsters are the server's (lib/combat is_joined). It draws its ring at
 -- once, and the chains of each snare when the server tells of it (lib/snare on_shown), caster and bystanders alike.
 -- Another player's pulse (the watch callbacks): at their clip's `cast` marker (or cast_ms and a slack) the ring leaves their feet

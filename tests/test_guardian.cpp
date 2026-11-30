@@ -1,6 +1,6 @@
 // Warrior, Guardian: Taunt. The pure logic of logic/guardian.lua is decided here:
 // the duration by rank, the target choice, the damage cut, the life of a taunt (the let-go, the engagement, the early ends) and the
-// immunity. What stays unproved until the ability is played: the hooks at the damage site, the draw and the mark, the aim read
+// immunity. Not covered here: the hooks at the damage site, the draw and the mark, the aim read
 // (`ray_hit`), and multiplayer.
 #include "doctest.h"
 

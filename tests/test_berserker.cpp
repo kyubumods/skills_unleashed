@@ -1,6 +1,6 @@
 // Warrior, Berserker: Uppercut. The pure logic is decided here; the ability's callbacks
 // run against the fake World of fake_world.hpp with applyHit as an FFI callback that takes the damage off the target's hp, so
-// the strike, the flight and the landing are followed step by step. What stays unproved until the ability is played: the real
+// the strike, the flight and the landing are followed step by step. Not covered here: the real
 // applyHit and the loader's sim.world_step and kyubu.game.hit, whether the walk input overwrites the held player, and the
 // look of the clip.
 #include "doctest.h"
@@ -37,14 +37,12 @@ kyubu.symbols["cube::World::applyHit"] = addr_of(cb_apply)
 cb_stat = ffi.cast("float (__fastcall *)(void*)", function(p) return 2.0 end)
 kyubu.symbols["creature_damage"] = addr_of(cb_stat)
 
--- the game's play_sound, and the global that holds the GameController*
+-- the game's sounds, and the global that holds the GameController*
 sounds = {}
-cb_sound = ffi.cast("void (__fastcall *)(void*, void*, uint32_t, const void*, float, float)", function(this, edx, id, pos, vol, pitch)
-  local p = ffi.cast("const int64_t*", pos)
-  sounds[#sounds + 1] = { this = addr_of(ffi.cast("void*", this)), id = id,
-                          x = tonumber(p[0]) / 65536, y = tonumber(p[1]) / 65536, z = tonumber(p[2]) / 65536 }
-end)
-kyubu.symbols["play_sound"] = addr_of(cb_sound)
+kyubu.game.on_game_sound = function(id, o)
+  local p = o.pos
+  sounds[#sounds + 1] = { id = id, x = p[1] / 65536, y = p[2] / 65536, z = p[3] / 65536 }
+end
 controller_cell = ffi.new("uint32_t[1]", 0xC0DE)
 kyubu.symbols["cube::game_controller"] = addr_of(controller_cell)
 
@@ -199,6 +197,36 @@ TEST_CASE("berserker: the flight ends on landing, death, timeout or the creature
     CHECK(vm.str("v6") == "timeout");
 }
 
+TEST_CASE("berserker: a fall the ground stopped is a landing, even with no on-ground flag") {
+    // The game undoes a z move into a block and flags the ground only within 0.2 of the feet: a creature can hang 0.33 above
+    // the ground, unflagged, while the mod's vz grows.
+    Vm vm;
+    vm.run(kFakeWorld);
+    vm.run(kScene);
+    vm.run(R"LUA(
+      local air = { present = true, alive = true, grounded = false }
+      m = { vz = logic.launch_speed(T), age_ms = 0, left_ground = false, z = 214.85 }
+      rising = logic.fly(T, m, 10, air)                            -- first step: no height before it
+      m.z = m.z + 0.38; rising2 = logic.fly(T, m, 10, air)
+      m.vz = -0.5; m.z = 217.227; apex = logic.fly(T, m, 10, air)             -- at the top, held: hardly any fall due, not a stop
+      m.vz = -34.5; m.z = 216.882; falling0 = logic.fly(T, m, 10, air)
+      m.z = 216.537; falling = logic.fly(T, m, 10, air)
+      m.z = 216.188; falling2 = logic.fly(T, m, 10, air)           -- fell 0.349 of the 0.345 due
+      m.z = 216.188; stopped = logic.fly(T, m, 10, air)            -- did not move while 0.35 was due: on the ground
+      n = { vz = -20, age_ms = 0, left_ground = false, z = 215.0, last_z = 215.0 }
+      never_left = logic.fly(T, n, 10, { present = true, alive = true, grounded = true })
+      n.left_ground = false; never_left2 = logic.fly(T, n, 10, { present = true, alive = true, grounded = true })
+    )LUA");
+    CHECK(vm.str("rising") == "fly");
+    CHECK(vm.str("rising2") == "fly");
+    CHECK(vm.str("apex") == "fly");
+    CHECK(vm.str("falling") == "fly");
+    CHECK(vm.str("falling2") == "fly");
+    CHECK(vm.str("stopped") == "land");
+    CHECK(vm.str("never_left") == "fly");   // still on the ground the step after the hit: a stop is no landing either
+    CHECK(vm.str("never_left2") == "fly");
+}
+
 TEST_CASE("berserker: the impact radius grows with the rank and the ring reaches it") {
     Vm vm;
     vm.run(kFakeWorld);
@@ -274,9 +302,8 @@ TEST_CASE("berserker: a strike that connects plays the hit sound once and a tilt
     vm.run("step(700, { 'hit' })");
     REQUIRE(vm.num("#sounds") == 1.0);
     CHECK(vm.num("sounds[1].id") == vm.num("T.strike_sound"));
-    CHECK(vm.num("sounds[1].this") == 0xC0DE);                                // the GameController*
     CHECK(vm.num("sounds[1].y") == 3.0);                                      // at the nearest enemy, A
-    CHECK(vm.num("count_of('shockwave')") == 2.0);                            // A and B: no particles any more
+    CHECK(vm.num("count_of('shockwave')") == 2.0);                            // A and B, and no particles
     CHECK(vm.num("count_of('burst')") == 0.0);
     CHECK(vm.num("count_of('preset')") == 0.0);
     CHECK(vm.num("effects[1].z") == vm.num("T.hit_height"));                  // chest height
@@ -406,6 +433,7 @@ TEST_CASE("berserker: an enemy that never lands is landed after max_air_ms") {
       step(700, { 'hit' })
       flags(A, 0)
       steps = 0
+      T.stall_share = 0       -- the fake world never moves A: held still it would read as a stopped fall (a landing)
       while damage_to(11) < AS + AL - 0.01 and steps < 400 do world_step(); steps = steps + 1 end
     )LUA");
     CHECK(vm.num("damage_to(11)") == doctest::Approx(vm.num("AS + AL")));
@@ -430,7 +458,6 @@ TEST_CASE("berserker: a World that is not the one of the strike drops the flight
 }
 
 TEST_CASE("berserker: on a joined client nobody is hit, and a warning says why") {
-    // covers: skills-unleashed-mod/Limits are stated: A joined client
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kScene);
@@ -444,7 +471,6 @@ TEST_CASE("berserker: on a joined client nobody is hit, and a warning says why")
 }
 
 TEST_CASE("berserker: a joined client's own strike shows its sound, rings and landing, and hits nobody") {
-    // covers: the striker's own effects; watch-berserker-0720 run 2 showed none
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kScene);
@@ -521,7 +547,6 @@ TEST_CASE("berserker: the server VM takes a strike only from the local client, a
 }
 
 TEST_CASE("berserker: a creature that comes down in water has landed") {
-    // covers: physics_flags bit 1; watch-berserker-0720 run 2 landed at the 5 s limit in a lake
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kScene);
@@ -557,7 +582,7 @@ TEST_CASE("berserker: the clip's hit marker is after the wind-up and the hop, an
 
 namespace {
 
-// A joined client (6.2): its own player L (id 2) stands behind; P (id 1) is another player whose Uppercut it watches.
+// A joined client: its own player L (id 2) stands behind; P (id 1) is another player whose Uppercut it watches.
 const char* kWatched = R"LUA(
   L2 = creature(2, 0, -5, 0, false, 100)
   flags(L2, 1)
@@ -579,7 +604,6 @@ const char* kWatched = R"LUA(
 }  // namespace
 
 TEST_CASE("berserker: a watched strike shows its rings and sound on the targets this client picks, and touches nobody") {
-    // covers: Berserker's watch callbacks
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kScene);
@@ -639,6 +663,7 @@ TEST_CASE("berserker: a watched strike with nobody in front shows nothing, and o
       ffi.cast("float*", P + O.yaw)[0] = 0
       wstep(720, { 'hit' })
       flags(A, 0)
+      T.stall_share = 0       -- the fake world never moves A: held still it would read as a stopped fall (a landing)
       for i = 1, math.ceil(T.max_air_ms / 20) + 2 do wworld() end
     )LUA");
     CHECK(vm.num("none") == 0.0);
@@ -647,7 +672,6 @@ TEST_CASE("berserker: a watched strike with nobody in front shows nothing, and o
 }
 
 TEST_CASE("berserker: with log_effects on, each effect and sound of a watched strike has a log line; off, none") {
-    // covers: lib/effect_log, the two-client replay's comparison
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kScene);

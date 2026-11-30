@@ -12,7 +12,7 @@ end = "hold"
 blend_in = 0
 blend_out = 0
 
-# The whole figure. x is the backflip, keys every 20 ms from a speed curve (spin_keys.py air): the speed ramps up over the first
+# The whole figure. x is the backflip, keys every 20 ms from a speed curve: the speed ramps up over the first
 # 38 ms, peaks to 101 ms and dies away softly, as (1-u)^1.8, to nothing at 489 ms, head down with the face to the ground at 597,
 # creeping on through the throw to 606 at the impact (the blast's turn is in ninja_bounce).
 [[track]]

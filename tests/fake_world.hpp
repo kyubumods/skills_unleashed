@@ -8,6 +8,10 @@ namespace su_test {
 inline const char* const kFakeWorld = R"LUA(
 ffi = require("ffi")
 combat = require("skills_unleashed.lib.combat")
+for k, v in pairs({ pos = 0x10, yaw = 0x30, vel = 0x34, extra = 0x4C, flags = 0x5C, hostile = 0x60, stun = 0x12C, hp = 0x16C,
+                    mp = 0x170, threat = 0x13A4, ray_hit = 0x160, main_hand = 0xAA8, off_hand = 0x990 }) do
+  combat.offsets[k] = v                      -- where the fake creature keeps what the loader reads
+end
 local O = combat.offsets
 
 keep = {}                                    -- every buffer, so the garbage collector leaves them
@@ -24,9 +28,17 @@ function creature(id, x, y, z, hostile, hp, bytes)
   ffi.cast("int64_t*", a + O.pos + 16)[0] = z * 65536
   ffi.cast("uint8_t*", a + O.hostile)[0] = hostile and 1 or 0
   ffi.cast("float*", a + O.hp)[0] = hp
-  if kyubu and kyubu.game and kyubu.game.addr_of_id then kyubu.game.addr_of_id[id] = a end
+  if kyubu and kyubu.game and kyubu.game.addr_of_id then
+    kyubu.game.addr_of_id[id] = a
+    kyubu.game.size_of[a] = bytes or 0x200
+  end
   return a
 end
+
+-- kyubu.host() as the last world_of left it, unless the test set its own: a joined client, Server.exe (no player, not
+-- joined) or a single-player game.
+fake_host = { host = "client", mode = "local" }
+kyubu.host = kyubu.host or function() return fake_host end
 
 -- A std::map of creatures keyed by id: nodes are left, parent, right, color, isnil, (key at +0x10), creature at +0x18; a
 -- head node holds leftmost, root and rightmost, and every missing child points to it (isnil = 1).
@@ -61,7 +73,8 @@ function world_of(creatures, player_addr, joined)
   local wb = alloc(0x200); local w = addr(wb)
   put32(w + 4, head)
   put32(w + O.player, player_addr or 0)
-  ffi.cast("uint8_t*", w + O.joined)[0] = joined and 1 or 0
+  local server = (player_addr or 0) == 0 and not joined
+  fake_host = { host = server and "server" or "client", mode = joined and "remote_client" or server and "dedicated" or "local" }
   return w
 end
 
@@ -76,7 +89,8 @@ loader_hits = {}
 local hit_buf = alloc(0x48)
 kyubu.game.hit = function(a, c, t)
   loader_hits[#loader_hits + 1] = { attacker = a and a.id or 0, target = c.id, damage = t.damage, stun = t.stun_ms or 0,
-    magic = t.magic == true, knock = t.knock }
+    magic = t.magic == true, knock = t.knock,
+    ignore_defense = t.ignore_defense == true }
   local apply = kyubu.symbols["cube::World::applyHit"]
   if apply then
     ffi.fill(hit_buf, 0x48)
@@ -136,6 +150,7 @@ function threat_creature(id, entries)        -- entries: { {id, value}, ... }
     ffi.cast("uint32_t*", head + 8)[0] = nodes[#nodes]
   end
   w[0] = head
+  kyubu.game.addr_of_id[id], kyubu.game.size_of[a] = a, 0x1500
   return a
 end
 )LUA";

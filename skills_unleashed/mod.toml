@@ -1,12 +1,12 @@
 id = "skills_unleashed"
 name = "SkillsUnleashed"
-version = "0.1.5"
+version = "0.1.6"
 authors = ["Penchev"]
-kyubu = "^1.4"
+kyubu = "^1.6"
 sides = ["client", "server"]
 trust = "full"
 gate = true
-description = "A new fourth ability for every specialization and changes vanilla ones"
+description = "A new fourth ability for every specialization."
 
 [dependencies]
 emtweaks = "^0.1"

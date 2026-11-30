@@ -2,7 +2,7 @@
 // once as single-player (abilities/water_mage.lua: the cast marker at the clip's 250 ms, the pulse, the ring, the snares) and once as
 // Server.exe (server/water_mage.lua: the cast at cast_ms, the same ring and snares, deferred into the World step). Every snare
 // (creature, length, the World step it starts on) must be the same on both. Not here: the chains, sounds and look (client only), the
-// game's own movement of the snared creature between the two (the fake World has none), and the replay on Server.exe.
+// game's own movement of the snared creature between the two (the fake World has none), and a game on Server.exe.
 #include "doctest.h"
 
 #include "fake_world.hpp"
@@ -44,6 +44,7 @@ fx.chains_cancel = function() return true end
 function big(id, x, y, z, height)
   local b = ffi.new("uint8_t[?]", 0x1600); keep[#keep + 1] = b
   local a = addr_of(b)
+  kyubu.game.grown(a, 0x1600)
   ffi.cast("int64_t*", a + O.id)[0] = id
   ffi.cast("int64_t*", a + O.pos)[0] = x * 65536
   ffi.cast("int64_t*", a + O.pos + 8)[0] = y * 65536
@@ -64,7 +65,7 @@ B = big(21, 0, 4.5, 10.1, 2.0)
 C = big(22, 30, 0, 10.1, 2.0)
 order = { P, A, B, C }                       -- id order, as the World's creature map
 
--- an old frame, unused: the World steps are sim.world_step (20 ms a step)
+-- a frame block, unused: the World steps are sim.world_step (20 ms a step)
 frame_b = ffi.new("uint8_t[?]", 0x3000)
 frame = addr_of(frame_b) + 0x2C00
 ffi.cast("int32_t*", frame + 8)[0] = 20

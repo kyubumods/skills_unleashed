@@ -1,6 +1,6 @@
--- skills_unleashed.lib.effect_log: one log line per effect and sound the mod starts, for tests that compare what two clients show
--- (kmap probe replay with a watcher). Off by default: the option `log_effects` (config.toml) turns it on, for instance with the
--- console command `config skills_unleashed log_effects true`. The line is
+-- skills_unleashed.lib.effect_log: one log line per effect and sound the mod starts, for tests that compare what two clients
+-- show. Off by default: the option `log_effects` (config.toml) turns it on, for instance with the console command
+-- `config skills_unleashed log_effects true`. The line is
 --   skills_unleashed: effect <kind> at <x> <y> <z>[ <extra>]
 -- with the place in blocks, one decimal. It is read on every call (effects are few), so a change takes effect at once.
 local M = {}

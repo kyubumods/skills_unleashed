@@ -41,7 +41,7 @@ local M = {}
 local ID = "skills_unleashed:sniper"
 local SPEC = "sniper"
 local TEXT_NAME = "AbilityBowOfLight"   -- the dictionary suffix: assets/text/dict_en.xml has description: and details: of it
--- the bow is a hand edit of the model models-src/make_bow_of_light.py builds (assets/models/); the arrow is the game's own, made white (bow.provide_white)
+-- the bow is the mod's own model (assets/models/); the arrow is the game's own, made white (bow.provide_white)
 local BOW_MODEL_ID, BOW_MODEL_FILE = "skills_unleashed:bow_of_light", "skills_unleashed-bow-of-light_edited.cub"
 local ARROW_MODEL_ID, ARROW_MODEL_FILE = "skills_unleashed:arrow_of_light", "skills_unleashed-arrow-of-light.cub"
 
@@ -56,9 +56,8 @@ local seen = {}                   -- another player's id -> what this client sho
 local watched_flights = {}        -- another player's arrow (its address) -> its look, as own_flight, and age_ms
 local watch_world, watch_ear = nil, nil   -- the World of the last step and this client's player's place then
 local setup, unsee, watch_tick    -- below
-local steer_ms = 0                -- lib/fx steers the charge's and the trail's particles while this is above 0
+local steer_ms = 0                -- lib/fx steers the motes and the charge's particles while this is above 0
 local RULE_CHARGE, RULE_TRAIL, RULE_MOTES = "sniper.charge", "sniper.trail", "sniper.motes"
-local RULE_SWIRL, RULE_PUFF = "sniper.swirl", "sniper.puff"
 local ready = false
 local slow_from = nil             -- where the slow left the player at the last step of the summoning, {x, y} in blocks
 local watch = false               -- a bow was given in this world: the frame guard looks after the player until the world is left
@@ -109,7 +108,7 @@ local function bow_frame(player)
   local _, size = bow_model()
   if not size then return nil end
   local at = place_of(player)
-  return grip.read(player, size, at) or logic.fallback_frame(block, at, facing_of(player), size)
+  return grip.read(player, size) or logic.fallback_frame(block, at, facing_of(player), size)
 end
 
 local function ghost_place(f)
@@ -180,8 +179,8 @@ local function halo_fade() halo = halo_faded(halo) end
 
 local function keep_halo(step) halo = halo_step(halo, step.dt) end
 
--- No burst here: it did not fit; the motes are already falling, the ring and the rays come later. The bow
--- starts to fade in, see-through, where the hands will hold it.
+-- The `spawn` marker: the hands have reached the clasp. Only the sound is played here, with no burst: the motes are already
+-- falling, and the bow fades in see-through (show_ghost) where the hands will hold it.
 local function spawn_bow(step)
   if not logic.on_spawn(state) then return end
   sound.play(block.spawn_sound, block.spawn_volume)
@@ -258,8 +257,6 @@ local function forget()
   pending = {}
   fx.rule(RULE_CHARGE, nil)
   fx.rule(RULE_TRAIL, nil)
-  fx.rule(RULE_SWIRL, nil)
-  fx.rule(RULE_PUFF, nil)
   fx.rule(RULE_MOTES, nil)
   own_flight.last, steer_ms = nil, 0
   for id in pairs(seen) do unsee(id) end
@@ -318,20 +315,18 @@ end
 
 -- ---- the held bow --------------------------------------------------------------------------------------------------------
 
--- The particles of lib/fx's steering: the summoning's motes fall onto the bow, the charge's fly in to its middle, the trail's
--- live shorter. The rules stay for a while after the last use, for what is still in the air.
+-- The particles of lib/fx's steering: the summoning's motes fall onto the bow, the charge's fly in to its middle. The rules
+-- stay for a while after the last use, for what is still in the air.
 local function keep_steering(step)
   if steer_ms <= 0 then return end
   steer_ms = steer_ms - step.dt
   if steer_ms <= 0 then
     fx.rule(RULE_CHARGE, nil)
     fx.rule(RULE_TRAIL, nil)
-    fx.rule(RULE_SWIRL, nil)
-    fx.rule(RULE_PUFF, nil)
     fx.rule(RULE_MOTES, nil)
     return
   end
-  fx.steer(step.dt)
+  fx.steer()
 end
 
 local function charge_effects(step)
@@ -467,8 +462,6 @@ end
 local function flight_look(fl, x, y, z)
   local t = block
   local now = { x = x, y = y, z = z }
-  steer_ms = t.steer_linger_ms          -- no plain trail: the swirl is the trail
-  fx.rule(RULE_SWIRL, logic.swirl_rule(t))
   local swirl = logic.particles(t, "swirl")
   local points
   points, fl.phase = logic.swirl(t, fl.last, now, fl.phase)
@@ -487,8 +480,6 @@ end
 local function on_flight(x, y, z) flight_look(own_flight, x, y, z) end
 
 local function puff(x, y, z)
-  fx.rule(RULE_PUFF, logic.puff_rule(block))
-  steer_ms = block.steer_linger_ms
   fx.burst(logic.particles(block, "puff"), world_pos(x, y, z))
 end
 

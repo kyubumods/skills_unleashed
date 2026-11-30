@@ -7,7 +7,7 @@
 --   every step (combat.every)   the charge: key 4 held grows the charge at the game's own rate (at most the mp), the player walks at
 --                               half speed, the embers (EMTweaks' swirl) turn round the raised hands and swell with the charge, a
 --                               sound repeats; the cooldown is held at its full length all along (an ability whose cooldown runs
---                               out under a held key ends and restarts, probe fire-mage-charge)
+--                               out under a held key ends and restarts)
 --                               the release: the key up (or held_max): the embers flare, the release clip is bound for the player
 --                               alone (kyubu.animation.bind_for) and the mode time written to 0 so that it plays from its start (the
 --                               loader sees a new activation: logic expects it)

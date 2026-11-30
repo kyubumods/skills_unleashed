@@ -2,7 +2,7 @@
 // trap's two real clips, the trap's rig (where the jaws are drawn), the throw's flight and bounces on a ground of blocks, the life of a
 // trap (opening, armed, sprung, fading, the cap of three), who sets it off and who is hurt, the snare's bookkeeping on creatures in
 // memory, and a whole throw in a fake World. Not decided without the game: kyubu.game.world_block (lib/terrain), the ghosts, the hit,
-// the draw-record freeze and the tint (lib/snare's hooks), the sounds, and multiplayer.
+// the frozen pose and the tint (lib/snare), the sounds, and multiplayer.
 #include "doctest.h"
 
 #include "fake_world.hpp"
@@ -299,7 +299,6 @@ TEST_CASE("scout: the closest free enemy is the target, the rest take half and a
 }
 
 TEST_CASE("scout: the snare roots a creature, holds its stun, ends on release or death, and the immunity runs 10 s") {
-    // covers: the loader's rooted flag in place of the AI pointer, mode and position writes
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(R"LUA(
@@ -308,6 +307,7 @@ TEST_CASE("scout: the snare roots a creature, holds its stun, ends on release or
       local function big(id, x, y)
         local b = ffi.new("uint8_t[?]", 0x1600); keep[#keep + 1] = b
         local a = tonumber(ffi.cast("uint32_t", ffi.cast("void*", b)))
+        kyubu.game.grown(a, 0x1600)
         ffi.cast("int64_t*", a + 0x08)[0] = id
         ffi.cast("int64_t*", a + 0x10)[0] = x * 65536
         ffi.cast("int64_t*", a + 0x18)[0] = y * 65536
@@ -335,12 +335,13 @@ TEST_CASE("scout: the snare roots a creature, holds its stun, ends on release or
       vel = ffi.cast("float*", z1 + 0x34)[0]
       stun = ffi.cast("int32_t*", z1 + 0x12C)[0]
       brain = ffi.cast("uint32_t*", z1 + 0x13E4)[0]
-      -- a hit on it loses its stun, slow and push but keeps its damage
-      hit = ffi.new("uint8_t[0x48]"); keep[#keep + 1] = hit
-      local ha = tonumber(ffi.cast("uint32_t", ffi.cast("void*", hit)))
-      ffi.cast("int32_t*", ha + 0x18)[0] = 900; ffi.cast("float*", ha + 0x38)[0] = 3
-      cut = snare._on_hit(1, 50, 30, ha)
-      hit_stun, hit_dir = ffi.cast("int32_t*", ha + 0x18)[0], ffi.cast("float*", ha + 0x38)[0]
+      -- a hit on it gets no stun but keeps its damage; a hit on another creature keeps its stun
+      ev = kyubu.hit(1, 50, 30, 900); snare._on_hit(ev)
+      free_ev = kyubu.hit(1, 51, 30, 900); snare._on_hit(free_ev)
+      -- a slow given during the snare is taken back at the next step
+      ffi.cast("int32_t*", z1 + 0x130)[0] = 2000
+      steps(1)
+      slow = ffi.cast("int32_t*", z1 + 0x130)[0]
       snare.release(50)
       steps(1)
       rooted_off = kyubu.game.flags[50].rooted == false and kyubu.game.flags[50].invulnerable == true
@@ -372,9 +373,9 @@ TEST_CASE("scout: the snare roots a creature, holds its stun, ends on release or
     CHECK(vm.num("vel") == 5.0);
     CHECK(vm.num("stun") == -4000.0);
     CHECK(vm.num("brain") == 43981.0);                    // the behaviour is never touched
-    CHECK(vm.truthy("cut == nil"));
-    CHECK(vm.num("hit_stun") == 0.0);
-    CHECK(vm.num("hit_dir") == 0.0);
+    CHECK(vm.truthy("ev.stun_ms == 0 and ev.damage == 30"));
+    CHECK(vm.num("free_ev.stun_ms") == 900.0);
+    CHECK(vm.num("slow") == 0.0);
     CHECK(vm.truthy("rooted_off"));
     CHECK(vm.truthy("immune_now == true and again == false"));
     CHECK(vm.truthy("free_later == true"));
@@ -388,7 +389,6 @@ TEST_CASE("scout: the snare roots a creature, holds its stun, ends on release or
 }
 
 TEST_CASE("scout: in single-player the snare roots through its own server side, which takes it only from the local client") {
-    // covers: the loopback to the server VM
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(R"LUA(
@@ -399,11 +399,21 @@ TEST_CASE("scout: in single-player the snare roots through its own server side, 
       ffi.cast("float*", z + 0x16C)[0] = 100
       w = world_of({ z }, 0, false)
       snare.step({ world = w, dt = 20 })                   -- the snare's tables belong to this World
+      ffi.cast("int32_t*", z + 0x130)[0] = 300             -- slowed before the snare
       ok = snare.start(z, nil)
       calls_client = #kyubu.game.flag_calls                 -- the client side never sets a monster's flags
       m1 = kyubu.channel.sent[1]
+      -- a slow it already had runs on; one that grows is taken back to what was left
+      local function slow(v) local q = ffi.cast("int32_t*", z + 0x130); if v then q[0] = v end return q[0] end
+      snare.step({ world = w, dt = 20 })
+      frozen_on = kyubu.game.frozen[70] == true
+      slow_kept = slow()
+      slow(200); snare.step({ world = w, dt = 20 })
+      slow(900); snare.step({ world = w, dt = 20 })
+      slow_back = slow()
       snare.release(70)
       snare.step({ world = w, dt = 20 })
+      frozen_off = kyubu.game.frozen[70] == nil
       m2 = kyubu.channel.sent[2]
       -- the server VM's end: registered once, only connection 1 (the local client) is taken
       served = snare.serve() and snare.serve()
@@ -419,6 +429,9 @@ TEST_CASE("scout: in single-player the snare roots through its own server side, 
     CHECK(vm.truthy("m1.name == snare.CHANNEL and m1.to == kyubu.channel.SERVER and m1.msg.id == 70 and m1.msg.rooted == true"));
     CHECK(vm.truthy("m2.msg.id == 70 and m2.msg.rooted == false"));
     CHECK(vm.truthy("served == true"));
+    CHECK(vm.truthy("frozen_on and frozen_off"));
+    CHECK(vm.num("slow_kept") == 300.0);
+    CHECK(vm.num("slow_back") == 200.0);
     CHECK(vm.truthy("from_local == true"));
     CHECK(vm.truthy("from_joined"));
     CHECK(vm.num("kyubu.log_count('warn')") == 1.0);       // connection 2 refused, said once
@@ -466,7 +479,7 @@ TEST_CASE("scout: the ability is defined, throws on `spawn`, and its trap lands,
 
 TEST_CASE("scout: a tall enemy standing on the trap sets it off: the test is on its feet, not the middle of its body") {
     // A trap that tested the middle of the body never went off. A creature's position is the middle of its hitbox (a slime of scale 0.8
-    // rested 0.40 above the ground, probe trap-body), so a big monster's position stood more than 1.5 blocks above the trap.
+    // rests 0.40 above the ground), so a big monster's position is more than 1.5 blocks above the trap.
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kScene);

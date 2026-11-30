@@ -119,7 +119,7 @@ keys = [
   { t = 1.000000, v = [0, 0, 0], ease = "smooth" },
 ]
 
-# The trunk (a liberty, kept small): it settles as the hands open, rises onto the toes with them and a little more while the
+# The trunk (kept small): it settles as the hands open, rises onto the toes with them and a little more while the
 # bow forms, and sinks with the dip.
 [[track]]
 part = "body"

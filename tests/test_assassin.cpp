@@ -3,7 +3,7 @@
 // its slide to a stop and fade, the moment it passes the target, its afterimages, the clip by the weapon in hand, the hitbox (the
 // clone's size plus half a block, swept along each step so a fast clone misses nothing, through walls), one strike for each clone
 // and enemy, the smoke's clock, the particles' rules and where they are made, the aura's alpha and turn, the tooltip. Not decided
-// without the game: the clones' draw (probe shadow-clone-draw), how the particles look, the sound, the hit itself (lib/combat).
+// without the game: the clones' draw, how the particles look, the sound, the hit itself (lib/combat).
 #include "doctest.h"
 
 #include "lua_harness.hpp"
@@ -260,19 +260,17 @@ TEST_CASE("assassin: the afterimages trail the clone in the poses it had, more s
     CHECK(vm.num("logic.pose_ms(T, 5000)") == vm.num("T.clone_clip_ms"));
 }
 
-TEST_CASE("assassin: the particles: every kind small, short-lived and shrinking, its own exact scale; made where they are asked") {
+TEST_CASE("assassin: the particles: every kind small, short-lived, shrinking, slowed and rising; made where they are asked") {
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
-      kinds = logic.particle_kinds(T)
-      bad, scales = {}, {}
-      for _, name in ipairs(kinds) do
-        local r = logic.particle_rule(T, name)
-        if not (r.shrink and r.levels >= 2 and r.life_ms <= 1200 and r.scale <= 0.25 and r.drag > 0 and r.rise > 0) then
+      kinds, bad = 0, {}
+      for name, k in pairs(T.particles) do
+        kinds = kinds + 1
+        local r = logic.particle_motion(T, name)
+        if not (r.scale_end > 0 and r.scale_end < k.scale and r.life_ms <= 1200 and k.scale <= 0.25 and r.drag > 0 and r.rise > 0) then
           bad[#bad + 1] = name
         end
-        if scales[r.scale] then bad[#bad + 1] = name .. " shares its scale" end
-        scales[r.scale] = true
       end
       for _, list in ipairs({ T.smoke, T.puff, T.puff_end, T.wisp }) do
         for _, s in ipairs(list) do if not T.particles[s.kind] then bad[#bad + 1] = "no kind " .. s.kind end end
@@ -282,10 +280,12 @@ TEST_CASE("assassin: the particles: every kind small, short-lived and shrinking,
       dust = logic.spawns(T, T.puff_end, at, 1.8, { x = 60, y = 0 })
     )LUA");
     CHECK(vm.str("table.concat(bad, ', ')") == "");
-    CHECK(vm.num("#kinds") == 6.0);
+    CHECK(vm.num("kinds") == 6.0);
     CHECK(vm.num("#puff") == vm.num("#T.puff"));
     CHECK(vm.truthy("puff[1].centre[1] == 1 and puff[1].centre[3] == 3 and puff[1].height == 1.8"));   // round the clone's body
     CHECK(vm.num("puff[1].def.scale") == vm.num("T.particles.puff_dark.scale"));
+    CHECK(vm.num("puff[1].def.life_ms") == vm.num("T.particles.puff_dark.life_ms"));
+    CHECK(vm.num("puff[1].def.scale_end") == doctest::Approx(vm.num("T.particles.puff_dark.scale / T.particles.puff_dark.levels")));
     CHECK(vm.num("dust[1].def.accel[1]") == doctest::Approx(vm.num("60 * T.puff_end[1].carry")));      // thrown on the way it ran
     vm.run("smoke = logic.spawns(T, T.smoke, at, 1.8)");
     CHECK(vm.num("smoke[1].height") == vm.num("T.smoke[1].height"));                                   // a low ring at the target

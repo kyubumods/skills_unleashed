@@ -1,6 +1,6 @@
 // Ranger, Sniper: Bow of Light. The pure logic of logic/sniper.lua is decided
 // here: the phases of one activation, the time with the bow, the one shot, the mp guard, the damage by the charge, the charge's
-// sound and the trail. What stays unproved until the ability is played: every site of lib/bow in the game with a real
+// sound and the trail. Not covered here: every site of lib/bow in the game with a real
 // character, the look, the sounds, and multiplayer.
 #include "doctest.h"
 
@@ -53,7 +53,7 @@ TEST_CASE("sniper: the tuning block is complete and holds its numbers") {
     CHECK(vm.num("tuning.cooldown_at(T, 2)") < 100000.0);
     CHECK(vm.num("tuning.cooldown_at(T, 255)") > 50000.0);              // it tends to half and never reaches it
     CHECK(vm.num("tuning.cooldown_at(T, 255)") < 55000.0);
-    // the falling bow is gone: nothing of it is left in the block
+    // no field of a falling bow is in the block
     CHECK(vm.truthy("T.fall_ms == nil and T.prop_type == nil and T.bow_sources == nil"));
 }
 
@@ -105,7 +105,6 @@ TEST_CASE("sniper: the summoning gives the bow at `catch` and the held time star
 }
 
 TEST_CASE("sniper: the bow goes after 15 s without a shot, and a charge under way is let finish") {
-    // covers: "After one shot, or 15 s without one, the bow disappears"
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
@@ -199,7 +198,6 @@ TEST_CASE("sniper: the mode's end decides between the held bow, an aborted summo
 }
 
 TEST_CASE("sniper: the mp cannot fall during the summoning and for a second after the take") {
-    // covers: "during the animation and for 1 s after the bow is received the player's MP does not decay"
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
@@ -236,9 +234,6 @@ TEST_CASE("sniper: the mp cannot fall during the summoning and for a second afte
 }
 
 TEST_CASE("sniper: the summoning's motes appear from 0.2 s before the clasp until the bow is whole, and fall onto its line") {
-    // covers:  and "after the players' hands almost reach apex (0.2s before), white particles will appear in a
-    // spawning rectangle a bit in front and above where the bow fades in ... fall slowly onto the bow until it is done
-    // materializing"
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
@@ -270,8 +265,6 @@ TEST_CASE("sniper: the summoning's motes appear from 0.2 s before the clasp unti
     CHECK(vm.num("due_at[2] - due_at[1]") == vm.num("T.motes_every_ms"));
     CHECK(vm.truthy("due_at[#due_at] < T.motes_until_ms"));
     CHECK(vm.num("#due_at") == std::ceil((2150.0 - 460.0) / vm.num("T.motes_every_ms")));
-    // covers: "find the boundary of the bow ... currently they fall in a smaller box above where the bow appears":
-    // the rectangle is the bow's own outline from above, over its top
     CHECK(vm.truthy("along[1] == 1 and along[2] == 0"));                 // along the bow
     CHECK(vm.num("length") == doctest::Approx(37 * 0.08));               // its whole length
     CHECK(vm.num("depth") == doctest::Approx(3 * 0.08));                 // its thickness, seen from above
@@ -282,7 +275,6 @@ TEST_CASE("sniper: the summoning's motes appear from 0.2 s before the clasp unti
     CHECK(vm.truthy("rule.target[1] == 10 and rule.target[2] == 20 and rule.target[3] == 30"));
     CHECK(vm.truthy("rule.line[1] == 1 and rule.line[2] == 0 and rule.line[3] == 0"));
     CHECK(vm.num("rule.half") == doctest::Approx(37 * 0.08 / 2));
-    // covers: "they also need to be smaller and fade into it": they shrink from the bow's top to its middle line
     CHECK(vm.num("rule.scale") == doctest::Approx(vm.num("T.motes.scale")));
     CHECK(vm.num("T.motes.scale") < 0.15);
     CHECK(vm.num("rule.fade") == doctest::Approx(4.5 * 0.08 + vm.num("T.motes.scale") / 2));
@@ -324,7 +316,6 @@ TEST_CASE("sniper: a turned bow's outline holds every corner of its box, and tou
 }
 
 TEST_CASE("sniper: the materializing bow fades in over 1.5 s from `spawn`; without the draw record it lies across the player") {
-    // covers: "the materialization of the bow takes 1.5s, it fades in"
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
@@ -359,8 +350,6 @@ TEST_CASE("sniper: the materializing bow fades in over 1.5 s from `spawn`; witho
 }
 
 TEST_CASE("sniper: the halo is a flat ring over the bow, and its rays go from the ring down and outward to the ground, turning") {
-    // covers: "white slow moving shockwave effect on top" and "transparent rays effect that move
-    // slowly"
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
@@ -388,7 +377,7 @@ TEST_CASE("sniper: the halo is a flat ring over the bow, and its rays go from th
     CHECK(vm.num("fade.inner") == doctest::Approx(vm.num("ring1.inner")));
     CHECK(vm.num("fade.life_ticks * 20") == doctest::Approx(vm.num("T.halo_fade_ms")));
     CHECK(vm.num("fade.fade_speed * fade.life_ticks") == doctest::Approx(1.0));
-    CHECK(vm.truthy("T.halo_rays >= 5 and T.halo_rays <= 7"));                // the plan's "5 to 7"
+    CHECK(vm.truthy("T.halo_rays >= 5 and T.halo_rays <= 7"));                // 5 to 7 rays
     // a ray starts on the middle of the ring's band and ends on the spread circle at the ground, the rays evenly round
     CHECK(vm.num("math.sqrt((s1[1] - c[1]) ^ 2 + (s1[2] - c[2]) ^ 2)")
           == doctest::Approx(vm.num("T.halo_inner + T.halo_thickness / 2")));
@@ -435,7 +424,7 @@ TEST_CASE("sniper: the swirl is a helix of slowing particles round the arrow's l
       first, ph0 = logic.swirl(T, nil, { x = 0, y = 5, z = 1 }, 0)
       pts, ph1 = logic.swirl(T, { x = 0, y = 0, z = 1 }, { x = 0, y = 1.6, z = 1 }, 0)     -- flies along +y
       up, _ = logic.swirl(T, { x = 0, y = 0, z = 0 }, { x = 0, y = 0, z = 1.6 }, 0)         -- straight up: still a push
-      sr, pd = logic.swirl_rule(T), logic.pulse_def(T, { 1, 2, 3 }, { x = 0, y = 1, z = 0 })
+      sr, pd = logic.particles(T, "swirl"), logic.pulse_def(T, { 1, 2, 3 }, { x = 0, y = 1, z = 0 })
       function dot(p) return p.vel[1] * 0 + p.vel[2] * 1 + p.vel[3] * 0 end
       function speed(p) return math.sqrt(p.vel[1] ^ 2 + p.vel[2] ^ 2 + p.vel[3] ^ 2) end
       push_along, push_max, push_min = 0, 0, math.huge
@@ -461,7 +450,6 @@ TEST_CASE("sniper: the swirl is a helix of slowing particles round the arrow's l
 }
 
 TEST_CASE("sniper: the arrow's direction is the game's for a far aim and nearly level for a near one") {
-    // covers: "when shooting an enemy at close range the arrow flies off in a random direction"
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
@@ -518,8 +506,6 @@ TEST_CASE("sniper: the charge's ring and sound come again at their own pace, onl
 }
 
 TEST_CASE("sniper: the charge's sound is the harp step of the charged mp, and holds where the charge stops") {
-    // covers: "the vanilla sound gets its pitch from charging with MP, our charge always pitches up no matter
-    // what"
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(
@@ -553,7 +539,6 @@ TEST_CASE("sniper: the charge's sound is the harp step of the charged mp, and ho
 }
 
 TEST_CASE("sniper: the summoning's slow keeps a third of each step's way, along the way the player came") {
-    // covers: "1/3 speed", "only while in summoning animation"
     Vm vm;
     vm.run(kScene);
     vm.run(R"LUA(

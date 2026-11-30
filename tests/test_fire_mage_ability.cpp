@@ -1,7 +1,7 @@
 // Mage, Fire Mage: Fire Circle. The ability's callbacks run against the fake World of
 // fake_world.hpp: key 4 is a byte in a fake GameController, applyHit takes the damage off the target and records the hit, and
-// EMTweaks' circle, swirl and shockwave are FFI callbacks that record what they were given. What stays unproved until the ability is
-// played: the key byte in the game, the loader's reading of the mode time written to 0, the real applyHit, the look and the sounds,
+// EMTweaks' circle, swirl and shockwave are FFI callbacks that record what they were given. Not covered here:
+// the key byte in the game, the loader's reading of the mode time written to 0, the real applyHit, the look and the sounds,
 // the ground lookup, and multiplayer.
 #include "doctest.h"
 
@@ -38,13 +38,12 @@ kyubu.symbols["cube::World::applyHit"] = addr_of(cb_apply)
 cb_stat = ffi.cast("float (__fastcall *)(void*)", function(p) return 10.0 end)
 kyubu.symbols["creature_damage"] = addr_of(cb_stat)
 
--- the game's play_sound, and the global that holds the GameController* (a buffer whose byte 9 is key 4)
+-- the game's sounds, and the global that holds the GameController* (a buffer whose byte 9 is key 4)
 sounds = {}
-cb_sound = ffi.cast("void (__fastcall *)(void*, void*, uint32_t, const void*, float, float)", function(this, edx, id, pos, vol, pitch)
-  local p = ffi.cast("const int64_t*", pos)
-  sounds[#sounds + 1] = { id = id, vol = vol, x = tonumber(p[0]) / 65536, y = tonumber(p[1]) / 65536, z = tonumber(p[2]) / 65536 }
-end)
-kyubu.symbols["play_sound"] = addr_of(cb_sound)
+kyubu.game.on_game_sound = function(id, o)
+  local p = o.pos
+  sounds[#sounds + 1] = { id = id, vol = o.volume, x = p[1] / 65536, y = p[2] / 65536, z = p[3] / 65536 }
+end
 gc_b = ffi.new("uint8_t[?]", 0x100)
 controller_cell = ffi.new("uint32_t[1]", addr_of(gc_b))
 kyubu.symbols["cube::game_controller"] = addr_of(controller_cell)
@@ -104,6 +103,7 @@ function big_creature(id, x, y, z, hostile, hp)
   local small = creature(id, x, y, z, hostile, hp)
   local b = ffi.new("uint8_t[?]", 0x1500); keep[#keep + 1] = b
   local a = addr_of(b)
+  kyubu.game.grown(a, 0x1500)
   ffi.copy(ffi.cast("void*", a), ffi.cast("void*", small), 0x200)
   return a
 end
@@ -130,7 +130,12 @@ function build(joined)
   B = big_creature(11, 0, 40, 0, true, 1000000)
   C = big_creature(12, 3, 20, 0, true, 1000000)
   D = big_creature(13, 0, 20, 0, false, 1000000)
-  cd_node = int_map(P + O.cooldowns, 120, 0)             -- the game's entry for the ability's number (ctx.number)
+  cd_node = int_map(P + 0x139C, 120, 0)             -- the game's entry for the ability's number (ctx.number)
+  local record_cooldown = kyubu.game.ability_cooldown_set      -- the harness's, which keeps .cooldowns
+kyubu.game.ability_cooldown_set = function(h, number, ms)
+    ffi.cast("int32_t*", cd_node + 0x14)[0] = ms
+    return record_cooldown(h, number, ms)
+  end
   by_id = { [1] = P, [10] = A, [11] = B, [12] = C, [13] = D }
   W = world_of({ P, A, B, C, D }, P, joined)
   put(P, O.mp, 1.0)
@@ -244,7 +249,6 @@ TEST_CASE("fire mage ability: the release binds the release clip, writes the mod
 }
 
 TEST_CASE("fire mage ability: the restart's end and start pass, and the cast comes at the marker: mark, circle, embers away, mp spent") {
-    // covers: the target is marked; two points come down; at 100 mana the width doubles
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kScene);
@@ -286,8 +290,6 @@ TEST_CASE("fire mage ability: the cast is capped at 60 blocks and a half-bar cir
 }
 
 TEST_CASE("fire mage ability: the player gives a light at the hands from the press until 1.5 s after the ability is over") {
-    // covers: casting it emits light on the player, and "he just pulls out a lantern": the light is the light
-    // API's alone, the lamp flag is never set
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kScene);
@@ -360,7 +362,6 @@ TEST_CASE("fire mage ability: a stunned charge ends without a cast and the ember
 }
 
 TEST_CASE("fire mage ability: the circle burns the enemies in it, 0.3 x the damage stat every 0.2 s for 20 s, and blinks them, with no stun") {
-    // covers: damage 0.3 times the damage stat every 0.2 s, the circle lasts 20 s, never stuns
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kScene);
@@ -389,7 +390,6 @@ TEST_CASE("fire mage ability: the circle burns the enemies in it, 0.3 x the dama
 }
 
 TEST_CASE("fire mage ability: the circle's hits give no stun, and a stun that was there stays") {
-    // covers: kyubu.game.hit's stun is exact: no stun to put back, hold_stun is gone
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kScene);
@@ -439,7 +439,6 @@ TEST_CASE("fire mage ability: a second press after an interrupted one starts cle
 }
 
 TEST_CASE("fire mage ability: a bystander sees another player's charge, release clip and circle, and does no damage") {
-    // covers: the watch callbacks; design "What another client sees", Fire Mage
     Vm vm;
     vm.run(kFakeWorld);
     vm.run(kScene);
