@@ -40,6 +40,8 @@ combat.hit = function(aid, target, damage, stun)
 end
 combat.can_hit = function(w) return not combat.is_joined(w) end
 combat.damage_stat = function() return 10 end
+math.random = function() return 0.5 end                      -- the middle of the damage roll
+combat.max_hp = function(c) return combat.hp(c) + 100 end    -- every enemy misses 100 health
 flashed = {}
 combat.flash = function(c) flashed[#flashed + 1] = c end
 combat.play_sound = function(id, x, y, z, v) sounds[#sounds + 1] = { id = id, x = x, y = y, z = z, v = v } end
@@ -172,7 +174,7 @@ TEST_CASE("assassin ability: a whole cast: four clones from the X strike who the
     CHECK(vm.num("by[20]") == 4.0);                                      // every clone crosses the target
     CHECK(vm.num("by[21]") == 2.0);                                      // the first and the third run that diagonal
     CHECK(vm.truthy("by[22] == nil"));
-    CHECK(vm.truthy("(function() for _, h in ipairs(hits) do if h.stun ~= 0 or math.abs(h.damage - 33) > 1e-6 or h.attacker ~= 1 then return false end end return true end)()"));
+    CHECK(vm.truthy("(function() for _, h in ipairs(hits) do if h.stun ~= 0 or math.abs(h.damage - 27.75) > 1e-4 or h.attacker ~= 1 then return false end end return true end)()"));
     CHECK(vm.num("#flashed") == vm.num("#hits"));                       // every struck creature blinks
     CHECK(vm.num("#sounds") == 5.0);                                     // the cast sound, then one longsword sound per clone that hit something
     CHECK(vm.num("sounds[1].id") == vm.num("T.cast_sound"));

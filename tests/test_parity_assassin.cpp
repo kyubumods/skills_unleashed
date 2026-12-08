@@ -20,6 +20,8 @@ namespace {
 // The player (id 1) at (0, 0), middle 10.9 (1.8 tall, 0.8 wide), facing north, aiming 10 blocks ahead. A (20) where the clones
 // cross, B (21) on the south-west arm, C (22) out of every clone's way, D (23) a friend at the target.
 const char* kShared = R"LUA(
+math.random = function() return 0.5 end                      -- the same damage roll on both sides
+combat.max_hp = function(c) return combat.hp(c) + 100 end    -- every enemy misses 100 health
 tuning = require("skills_unleashed.lib.tuning")
 T = tuning.blocks.assassin
 O = combat.offsets
@@ -226,6 +228,7 @@ TEST_CASE("parity: assassin's clones strike the same creatures, as often, for th
     CHECK(client.find(">22") == std::string::npos);      // out of the way
     CHECK(client.find(">23") == std::string::npos);      // the friend
     CHECK(client.find("stun 0") != std::string::npos);
+    CHECK(client.find("27.7500") != std::string::npos);  // 24.75 flat and 3 of the missing health
     CHECK(server == client);
 }
 

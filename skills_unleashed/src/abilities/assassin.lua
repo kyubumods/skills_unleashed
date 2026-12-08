@@ -193,8 +193,9 @@ local function strike(step, strikes)
   end
   if combat.is_joined(step.world) or not combat.can_hit(step.world) then return end
   local pid = combat.id(step.player)
-  local damage = logic.damage(block, combat.damage_stat(step.player))
+  local stat = combat.damage_stat(step.player)
   for _, s in ipairs(strikes) do
+    local damage = logic.damage(block, stat, combat.hp(s.e.addr), combat.max_hp(s.e.addr), math.random())
     combat.hit(pid, s.e.addr, damage, 0)
     combat.flash(s.e.addr)                    -- the blink at once, as the game shows a hit
     kyubu.info(("skills_unleashed: assassin: clone %d struck creature %d for %.0f"):format(s.clone.index, s.e.id, damage))

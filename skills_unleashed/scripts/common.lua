@@ -651,7 +651,7 @@ M.blocks.ninja = {
 M.blocks.assassin = {
   wip = true,
   duration_ms = 2000,              -- the player moves again only when the clip is over
-  cooldown_curve = { base_ms = 30000, cut_ms = 10000 },   -- 30 s at rank 1 toward 20 s
+  cooldown_curve = { base_ms = 45000, cut_ms = 15000 },   -- 45 s at rank 1 toward 30 s
   rank_scale = 0.1,                -- the curve's speed, as the other abilities
   mp_cost = 0.5,                   -- 50 mp, half the bar
   max_rank = 255,                  -- as the other abilities
@@ -678,7 +678,11 @@ M.blocks.assassin = {
   fade_ms = 200,                   -- after its line it slows evenly to a stop as it fades: it slides on about 6.5 blocks
   lift = 0.3,                      -- blocks the clones skim above the target's height
   box_margin = 0.5,                -- the hitbox is the clone's (the player's) size plus half a block each way
-  damage_mult = 3.3,               -- times the player's damage stat, for each clone that touches
+  damage_mult = 2.475,             -- the flat damage of each clone that touches: times the player's damage stat
+  missing_hp_share = 0.03,         -- each hit adds this share of the health the enemy is missing at that moment
+  missing_hp_cap = 4.0,            -- the most that bonus may be: times the flat damage
+  damage_roll_min = 0.75,          -- each hit is rolled between these, as the game rolls its own attacks
+  damage_roll_max = 1.25,
   hostile_only = true,             -- only hostile creatures are hit
   -- the server, which reads no clip: the clip's markers as times into the run
   smoke_ms = 500,                  -- the `smoke` marker (0.25 of 2000 ms): a joined client sends `strike { target, from }` there
@@ -1182,8 +1186,16 @@ function M.clones_due(T, started, held_ms)
   return n
 end
 
--- The damage of one strike, from the attacker's damage stat.
-function M.damage(T, stat) return stat * T.damage_mult end
+-- The damage of one strike. `stat` is the attacker's damage stat; `hp` and `max_hp` are the enemy's at this moment (a max_hp
+-- that cannot be read gives no bonus); `roll` is a number from 0 to 1 (math.random()). The flat part plus the capped share of
+-- the missing health, the whole of it rolled.
+function M.damage(T, stat, hp, max_hp, roll)
+  local flat = stat * T.damage_mult
+  local missing = (max_hp or 0) - (hp or 0)
+  local bonus = 0
+  if (max_hp or 0) > 0 and missing > 0 then bonus = math.min(missing * T.missing_hp_share, flat * T.missing_hp_cap) end
+  return (flat + bonus) * (T.damage_roll_min + (T.damage_roll_max - T.damage_roll_min) * roll)
+end
 
 -- The smoke: starts at the `smoke` marker; returns how many bursts are due after `dt` more ms at ability time `ability_ms` (one at
 -- once, then one each smoke_every_ms, none after smoke_end_ms).

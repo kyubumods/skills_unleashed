@@ -308,6 +308,8 @@ function M.aim(c)
 end
 
 function M.hp(c) local i = info(c); return i and i.hp or 0 end
+-- The game's maximum health of creature `c`; 0 when it cannot be read.
+function M.max_hp(c) local i = info(c); return i and i.max_hp or 0 end
 -- The mp (0 to 1; rage, focus or mana by the class), and a write of it. The writes below are for the local player (on
 -- Server.exe, any creature).
 function M.mp(c) return member(c, "mp", 0) end

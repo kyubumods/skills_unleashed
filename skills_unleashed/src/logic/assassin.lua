@@ -237,8 +237,16 @@ function M.clones_due(T, started, held_ms)
   return n
 end
 
--- The damage of one strike, from the attacker's damage stat.
-function M.damage(T, stat) return stat * T.damage_mult end
+-- The damage of one strike. `stat` is the attacker's damage stat; `hp` and `max_hp` are the enemy's at this moment (a max_hp
+-- that cannot be read gives no bonus); `roll` is a number from 0 to 1 (math.random()). The flat part plus the capped share of
+-- the missing health, the whole of it rolled.
+function M.damage(T, stat, hp, max_hp, roll)
+  local flat = stat * T.damage_mult
+  local missing = (max_hp or 0) - (hp or 0)
+  local bonus = 0
+  if (max_hp or 0) > 0 and missing > 0 then bonus = math.min(missing * T.missing_hp_share, flat * T.missing_hp_cap) end
+  return (flat + bonus) * (T.damage_roll_min + (T.damage_roll_max - T.damage_roll_min) * roll)
+end
 
 -- The smoke: starts at the `smoke` marker; returns how many bursts are due after `dt` more ms at ability time `ability_ms` (one at
 -- once, then one each smoke_every_ms, none after smoke_end_ms).

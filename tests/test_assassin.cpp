@@ -46,10 +46,10 @@ TEST_CASE("assassin: the tuning block is complete and holds its numbers") {
     CHECK(vm.truthy("T ~= nil and T.wip == true"));
     CHECK(vm.num("T.duration_ms") == 2000.0);                 // the player moves again only when the clip is over
     CHECK(vm.num("T.mp_cost") == 0.5);                        // 50 mp
-    CHECK(vm.num("tuning.cooldown_at(T, 1)") == 30000.0);     // 30 s at rank 1
-    CHECK(vm.num("tuning.cooldown_at(T, 255)") == 20379.0);    // toward 20 s
+    CHECK(vm.num("tuning.cooldown_at(T, 1)") == 45000.0);     // 45 s at rank 1
+    CHECK(vm.num("tuning.cooldown_at(T, 255)") == 30568.0);    // toward 30 s
     CHECK(vm.num("T.target_cap") == 30.0);
-    CHECK(vm.num("T.damage_mult") == 3.3);
+    CHECK(vm.num("T.damage_mult") == 2.475);
     CHECK(vm.num("T.box_margin") == 0.5);
     CHECK(vm.num("#T.corners_deg") == 4.0);
     // the clones come from further than 4.75 blocks and dash faster than 400 ms
@@ -201,7 +201,7 @@ TEST_CASE("assassin: an enemy in the middle is struck once by each of the four c
       end
     )LUA");
     CHECK(vm.num("total") == 4.0);
-    CHECK(vm.num("logic.damage(T, 20)") == doctest::Approx(66.0));
+    CHECK(vm.num("logic.damage(T, 20, 50, 50, 0.5)") == doctest::Approx(49.5));
 }
 
 TEST_CASE("assassin: the fade event comes once, where the clone's line ends") {
@@ -323,6 +323,18 @@ TEST_CASE("assassin: the tooltip shows the cooldown in seconds and the damage mu
     Vm vm;
     vm.run(kScene);
     vm.run("v = logic.tooltip_values(T, 1)");
-    CHECK(vm.str("v[logic.TOOLTIP_COOLDOWN]") == "30");
-    CHECK(vm.str("v[logic.TOOLTIP_DAMAGE]") == "3.3");
+    CHECK(vm.str("v[logic.TOOLTIP_COOLDOWN]") == "45");
+    CHECK(vm.str("v[logic.TOOLTIP_DAMAGE]") == "2.475");
+}
+
+TEST_CASE("assassin: a strike is the flat damage plus 3% of the missing health, capped, then rolled") {
+    Vm vm;
+    vm.run(kScene);
+    const auto damage = [&](const char* args) { return vm.num(std::string("logic.damage(T, ") + args + ")"); };
+    CHECK(damage("100, 500, 500, 0.5") == doctest::Approx(247.5));       // full health: the flat part
+    CHECK(damage("100, 1000, 5000, 0.5") == doctest::Approx(367.5));     // + 3% of 4000
+    CHECK(damage("100, 1000, 100000, 0.5") == doctest::Approx(1237.5));  // the bonus stops at 4 times the flat part
+    CHECK(damage("100, 500, 500, 0") == doctest::Approx(185.625));       // the roll: 0.75 to 1.25
+    CHECK(damage("100, 500, 500, 1") == doctest::Approx(309.375));
+    CHECK(damage("100, 500, 0, 0.5") == doctest::Approx(247.5));         // a maximum that cannot be read: no bonus
 }

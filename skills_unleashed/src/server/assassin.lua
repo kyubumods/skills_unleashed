@@ -48,9 +48,10 @@ end
 local function strike(step, entry, strikes)
   if #strikes == 0 or not combat.can_hit(step.world) then return end
   for _, s in ipairs(strikes) do
-    combat.hit(entry.owner, s.e.addr, entry.damage, 0)
+    local damage = logic.damage(block, entry.stat, combat.hp(s.e.addr), combat.max_hp(s.e.addr), math.random())
+    combat.hit(entry.owner, s.e.addr, damage, 0)
     kyubu.info(("skills_unleashed: server: assassin: clone %d struck creature %d for %.0f"):format(s.clone.index, s.e.id,
-      entry.damage))
+      damage))
   end
 end
 
@@ -115,7 +116,7 @@ local function take_strike(step, id, st, ev)
   local c = logic.new_cast(block, target, { x = ev.from.x, y = ev.from.y }, { x = fx, y = fy },
     { half_width = combat.half_width(player), height = combat.height(player) }, logic.clip_for(block, combat.weapon(player)))
   casts[#casts + 1] = { cast = c, owner = id, world = step.world, run = st,
-    damage = logic.damage(block, combat.damage_stat(player)) }
+    stat = combat.damage_stat(player) }
   local sent, err = events.broadcast(logic.EVENT_STRIKE, { owner = id, run = ev.run, ms = st.held_ms,
     target = { x = target.x, y = target.y, z = target.z }, from = { x = ev.from.x, y = ev.from.y }, clip = c.clip })
   if not sent and err ~= "no channels" then

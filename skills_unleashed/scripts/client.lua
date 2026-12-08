@@ -198,8 +198,9 @@ local function strike(step, strikes)
   end
   if combat.is_joined(step.world) or not combat.can_hit(step.world) then return end
   local pid = combat.id(step.player)
-  local damage = logic.damage(block, combat.damage_stat(step.player))
+  local stat = combat.damage_stat(step.player)
   for _, s in ipairs(strikes) do
+    local damage = logic.damage(block, stat, combat.hp(s.e.addr), combat.max_hp(s.e.addr), math.random())
     combat.hit(pid, s.e.addr, damage, 0)
     combat.flash(s.e.addr)                    -- the blink at once, as the game shows a hit
     kyubu.info(("skills_unleashed: assassin: clone %d struck creature %d for %.0f"):format(s.clone.index, s.e.id, damage))
@@ -4773,6 +4774,8 @@ function M.aim(c)
 end
 
 function M.hp(c) local i = info(c); return i and i.hp or 0 end
+-- The game's maximum health of creature `c`; 0 when it cannot be read.
+function M.max_hp(c) local i = info(c); return i and i.max_hp or 0 end
 -- The mp (0 to 1; rage, focus or mana by the class), and a write of it. The writes below are for the local player (on
 -- Server.exe, any creature).
 function M.mp(c) return member(c, "mp", 0) end
